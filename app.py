@@ -1,10 +1,15 @@
 
+
 import streamlit as st
 import ccxt
 import pandas as pd
 import plotly.graph_objects as go
 
-st.set_page_config(page_title="AI TRADING TERMINAL", page_icon="📈", layout="wide")
+st.set_page_config(
+    page_title="AI TRADING TERMINAL",
+    page_icon="📈",
+    layout="wide"
+)
 
 st.markdown("""
 <style>
@@ -14,13 +19,33 @@ h1, h2, h3 {color: #00e59b !important;}
 """, unsafe_allow_html=True)
 
 st.title("⚡ AI TRADING TERMINAL")
-st.caption("LIVE MARKET DATA | PAPER TRADING")
+st.caption("MULTI-CRYPTO MARKET | PAPER TRADING")
 st.success("SYSTEM ONLINE — SIMULATION ONLY")
 
 @st.cache_data(ttl=60)
-def get_market_data():
+def get_ticker_data():
     exchange = ccxt.kraken({"enableRateLimit": True})
-    candles = exchange.fetch_ohlcv("BTC/USD", timeframe="1h", limit=100)
+    symbols = ["BTC/USD", "ETH/USD", "SOL/USD"]
+    data = []
+
+    for symbol in symbols:
+        ticker = exchange.fetch_ticker(symbol)
+        data.append({
+            "CRYPTO": symbol,
+            "PRICE USD": ticker["last"],
+            "CHANGE 24H %": ticker.get("percentage")
+        })
+
+    return pd.DataFrame(data)
+
+@st.cache_data(ttl=60)
+def get_chart_data(symbol):
+    exchange = ccxt.kraken({"enableRateLimit": True})
+    candles = exchange.fetch_ohlcv(
+        symbol,
+        timeframe="1h",
+        limit=100
+    )
 
     df = pd.DataFrame(
         candles,
@@ -30,16 +55,31 @@ def get_market_data():
     return df
 
 try:
-    df = get_market_data()
-    price = df["Close"].iloc[-1]
-    change = (price / df["Close"].iloc[-2] - 1) * 100
+    market = get_ticker_data()
+
+    st.subheader("RADAR AI — MARKET SCANNER")
+    st.dataframe(
+        market,
+        use_container_width=True,
+        hide_index=True
+    )
+
+    btc = market.loc[market["CRYPTO"] == "BTC/USD", "PRICE USD"].iloc[0]
 
     a, b, c = st.columns(3)
-    a.metric("BTC PRICE", f"${price:,.2f}")
-    b.metric("1H CHANGE", f"{change:.2f}%")
-    c.metric("VIRTUAL CAPITAL", "100.00 €")
+    a.metric("BITCOIN", f"${btc:,.2f}")
+    b.metric("VIRTUAL CAPITAL", "100.00 €")
+    c.metric("OPEN POSITIONS", "0 / 2")
 
-    st.subheader("BTC/USD — LIVE MARKET DATA")
+    st.divider()
+
+    st.subheader("MARKET CHART")
+    selected = st.selectbox(
+        "Choose cryptocurrency",
+        ["BTC/USD", "ETH/USD", "SOL/USD"]
+    )
+
+    df = get_chart_data(selected)
 
     fig = go.Figure()
     fig.add_trace(go.Candlestick(
@@ -48,7 +88,7 @@ try:
         high=df["High"],
         low=df["Low"],
         close=df["Close"],
-        name="BTC"
+        name=selected
     ))
 
     fig.update_layout(
@@ -61,20 +101,32 @@ try:
 
     st.plotly_chart(fig, use_container_width=True)
 
+    st.divider()
     st.subheader("AI AGENTS")
-    for agent in ["RADAR AI", "ANALYST AI", "TREND AI",
-                  "SENTIMENT AI", "RISK AI", "EXECUTOR AI", "BOSS AI"]:
-        st.write("🟢", agent, "— READY (DEMO)")
 
-    st.subheader("POSITIONS")
+    agents = [
+        "RADAR AI",
+        "ANALYST AI",
+        "TREND AI",
+        "SENTIMENT AI",
+        "RISK AI",
+        "EXECUTOR AI",
+        "BOSS AI"
+    ]
+
+    for agent in agents:
+        st.write("🟢", agent, "— DEMO")
+
+    st.subheader("OPEN POSITIONS")
     st.info("No open positions.")
 
     st.subheader("TRADE HISTORY")
     st.info("No trades recorded.")
 
 except Exception as e:
-    st.error("Could not retrieve market data.")
-    st.caption(str(e))
+    st.error("Market data error")
+    st.code(str(e))
 
 st.caption("AI TRADING TERMINAL | PAPER MODE | NO REAL ORDERS")
+
 
