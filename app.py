@@ -5,7 +5,7 @@ import pandas as pd
 import plotly.graph_objects as go
 
 # ==========================================
-# CONFIGURATION
+# 1. CONFIGURATION
 # ==========================================
 
 st.set_page_config(
@@ -26,37 +26,42 @@ h1, h2, h3 {
 [data-testid="stMetric"] {
     background: #111820;
     border: 1px solid #263442;
-    padding: 14px;
-    border-radius: 12px;
+    padding: 12px;
+    border-radius: 10px;
 }
 </style>
 """, unsafe_allow_html=True)
 
 st.title("⚡ AI TRADING TERMINAL")
-st.caption("AUTONOMOUS CRYPTO ANALYSIS | PAPER TRADING")
-st.success("SYSTEM ONLINE — SIMULATION ONLY")
+st.caption("MULTI-AGENT CRYPTO TERMINAL")
+st.success("SYSTEM ONLINE — PAPER TRADING ONLY")
+
+SYMBOLS = ["BTC/USD", "ETH/USD", "SOL/USD"]
 
 # ==========================================
-# PAPER ACCOUNT
+# 2. PAPER ACCOUNT
 # ==========================================
 
 if "paper_cash" not in st.session_state:
     st.session_state.paper_cash = 100.0
+
+if "paper_positions" not in st.session_state:
     st.session_state.paper_positions = []
+
+if "paper_history" not in st.session_state:
     st.session_state.paper_history = []
 
 # ==========================================
-# MARKET DATA
+# 3. MARKET DATA
 # ==========================================
 
-exchange = ccxt.kraken({
-    "enableRateLimit": True
-})
-
-SYMBOLS = ["BTC/USD", "ETH/USD", "SOL/USD"]
-
 @st.cache_data(ttl=60)
-def get_chart_data(symbol):
+def get_market_data(symbol):
+    exchange = ccxt.kraken({
+        "enableRateLimit": True,
+        "timeout": 15000
+    })
+
     candles = exchange.fetch_ohlcv(
         symbol,
         timeframe="1h",
@@ -72,23 +77,30 @@ def get_chart_data(symbol):
     )
 
     df["Time"] = pd.to_datetime(
-        df["Time"],
-        unit="ms"
+        df["Time"], unit="ms"
     )
 
     return df
 
+
+def safe_market_data(symbol):
+    try:
+        return get_market_data(symbol), None
+    except Exception as error:
+        return None, str(error)
+
+
 # ==========================================
-# TECHNICAL ANALYSIS
+# 4. ANALYST AI
 # ==========================================
 
 def analyze_market(df):
-
     df = df.copy()
 
-    df["EMA20"] = (
-        df["Close"].ewm(span=20, adjust=False).mean()
-    )
+    df["EMA20"] = df["Close"].ewm(
+        span=20,
+        adjust=False
+    ).mean()
 
     delta = df["Close"].diff()
 
@@ -99,8 +111,11 @@ def analyze_market(df):
     avg_loss = losses.rolling(14).mean()
 
     rs = avg_gain / avg_loss.replace(0, float("nan"))
-
     df["RSI"] = 100 - (100 / (1 + rs))
+
+    if (avg_loss.iloc[-1] == 0
+            and avg_gain.iloc[-1] > 0):
+        df.loc[df.index[-1], "RSI"] = 100
 
     price = float(df["Close"].iloc[-1])
     ema = float(df["EMA20"].iloc[-1])
@@ -117,67 +132,87 @@ def analyze_market(df):
     else:
         signal = "ESPERAR"
 
-    return df, rsi, signal
+    trend = "ALCISTA" if price > ema else "BAJISTA"
+
+    return df, rsi, signal, trend
+
 
 # ==========================================
-# RADAR AI
+# 5. RADAR AI
 # ==========================================
 
 st.divider()
 st.header("📡 RADAR AI — MARKET SCANNER")
 
-try:
+market_data = {}
+radar_results = []
 
-    radar_results = []
+for symbol in SYMBOLS:
+    df, error = safe_market_data(symbol)
 
-    for symbol in SYMBOLS:
-
-        market_df = get_chart_data(symbol)
-        market_df, rsi, signal = analyze_market(market_df)
+    if df is not None:
+        market_data[symbol] = df
+        analyzed, rsi, signal, trend = analyze_market(df)
 
         radar_results.append({
             "CRYPTO": symbol,
-            "PRICE USD": round(
-                float(market_df["Close"].iloc[-1]), 4
-            ),
+            "PRICE USD": round(float(df["Close"].iloc[-1]), 4),
             "RSI": round(float(rsi), 2)
             if pd.notna(rsi) else None,
+            "TREND": trend,
             "SIGNAL": signal
         })
+    else:
+        radar_results.append({
+            "CRYPTO": symbol,
+            "PRICE USD": "Unavailable",
+            "RSI": "-",
+            "TREND": "UNKNOWN",
+            "SIGNAL": "NO DATA"
+        })
 
-    radar = pd.DataFrame(radar_results)
+radar = pd.DataFrame(radar_results)
 
-    st.dataframe(
-        radar,
-        use_container_width=True,
-        hide_index=True
+st.dataframe(
+    radar,
+    use_container_width=True,
+    hide_index=True
+)
+
+# ==========================================
+# 6. ANALYST AI
+# ==========================================
+
+st.divider()
+st.header("📊 ANALYST AI — TECHNICAL ANALYSIS")
+
+selected = st.selectbox(
+    "Select cryptocurrency",
+    SYMBOLS
+)
+
+selected_df = market_data.get(selected)
+selected_signal = "NO DATA"
+selected_trend = "UNKNOWN"
+selected_rsi = None
+current_price = None
+
+if selected_df is not None:
+    df, selected_rsi, selected_signal, selected_trend = (
+        analyze_market(selected_df)
     )
 
-    # ======================================
-    # MARKET CHART
-    # ======================================
+    current_price = float(df["Close"].iloc[-1])
 
-    st.divider()
-    st.header("📊 ANALYST AI — MARKET ANALYSIS")
+    a, b, c = st.columns(3)
 
-    selected = st.selectbox(
-        "Select cryptocurrency",
-        SYMBOLS
-    )
-
-    df = get_chart_data(selected)
-    df, rsi, signal = analyze_market(df)
-
-    price = float(df["Close"].iloc[-1])
-
-    col1, col2, col3 = st.columns(3)
-
-    col1.metric("MARKET PRICE", f"${price:,.4f}")
-    col2.metric(
+    a.metric("PRICE", f"${current_price:,.4f}")
+    b.metric(
         "RSI",
-        f"{rsi:.2f}" if pd.notna(rsi) else "N/A"
+        f"{selected_rsi:.2f}"
+        if pd.notna(selected_rsi) else "N/A"
     )
-    col3.metric("SIGNAL", signal)
+    c.metric("SIGNAL", selected_signal)
 
     fig = go.Figure()
 
@@ -200,7 +235,7 @@ try:
         template="plotly_dark",
         paper_bgcolor="#080b10",
         plot_bgcolor="#080b10",
-        height=450,
+        height=420,
         xaxis_rangeslider_visible=False
     )
 
@@ -208,197 +243,248 @@ try:
         fig,
         use_container_width=True
     )
+else:
+    st.warning("Market data unavailable for this asset.")
 
-    # ======================================
-    # RISK AI
-    # ======================================
+# ==========================================
+# 7. TREND AI
+# ==========================================
 
-    st.divider()
-    st.header("🛡️ RISK AI — RISK MANAGEMENT")
+st.divider()
+st.header("📈 TREND AI")
 
-    capital = 100.0
-    risk_percent = 1.0
-    stop_percent = 3.0
-    target_percent = 6.0
+if selected_df is not None:
+    st.metric("MARKET TREND", selected_trend)
 
-    risk_euros = capital * risk_percent / 100
+    if selected_trend == "ALCISTA":
+        st.success("Price is above EMA 20.")
+    else:
+        st.warning("Price is below EMA 20.")
+else:
+    st.info("Waiting for market data.")
 
-    r1, r2, r3 = st.columns(3)
+# ==========================================
+# 8. SENTIMENT AI
+# ==========================================
 
-    r1.metric("MAX RISK", f"{risk_euros:.2f} €")
-    r2.metric("STOP LOSS", "-3.0%")
-    r3.metric("TAKE PROFIT", "+6.0%")
+st.divider()
+st.header("🌐 SENTIMENT AI")
 
-    st.write("**Position size calculator**")
+st.info(
+    "Sentiment source not connected yet. "
+    "No social sentiment data is being invented."
+)
 
-    entry_price = st.number_input(
-        "Simulated entry price (€)",
-        min_value=0.01,
-        value=100.0,
-        step=1.0
-    )
+# ==========================================
+# 9. RISK AI
+# ==========================================
 
-    stop_price = entry_price * 0.97
-    target_price = entry_price * 1.06
+st.divider()
+st.header("🛡️ RISK AI — RISK MANAGEMENT")
 
-    position_size = risk_euros / 0.03
+virtual_capital = 100.0
+risk_percent = 1.0
+stop_percent = 3.0
+target_percent = 6.0
 
-    st.write(f"Position size: {position_size:.2f} €")
-    st.write(f"Stop Loss: {stop_price:.4f} €")
-    st.write(f"Take Profit: {target_price:.4f} €")
+risk_amount = virtual_capital * risk_percent / 100
 
-    # ======================================
-    # EXECUTOR AI — PAPER TRADING
-    # ======================================
+r1, r2, r3 = st.columns(3)
 
-    st.divider()
-    st.header("🤖 EXECUTOR AI — SIMULATED TRADING")
+r1.metric("MAX RISK", f"{risk_amount:.2f} USDT")
+r2.metric("STOP LOSS", "-3%")
+r3.metric("TAKE PROFIT", "+6%")
 
-    cash = st.session_state.paper_cash
-    positions = st.session_state.paper_positions
+risk_entry = st.number_input(
+    "Example entry price (USDT)",
+    min_value=0.01,
+    value=100.0,
+    step=1.0
+)
 
-    open_value = sum(
-        p["amount"] for p in positions
-    )
+risk_stop = risk_entry * 0.97
+risk_target = risk_entry * 1.06
+risk_size = risk_amount / 0.03
 
-    unrealized_pnl = 0.0
+st.write(f"Position size example: {risk_size:.2f} USDT")
+st.write(f"Stop Loss example: {risk_stop:.4f}")
+st.write(f"Take Profit example: {risk_target:.4f}")
 
-    for p in positions:
-        current_df = get_chart_data(p["symbol"])
-        current_price = float(current_df["Close"].iloc[-1])
+# ==========================================
+# 10. EXECUTOR AI
+# ==========================================
+
+st.divider()
+st.header("🤖 EXECUTOR AI — PAPER TRADING")
+
+positions = st.session_state.paper_positions
+cash = st.session_state.paper_cash
+
+open_value = sum(
+    p["amount"] for p in positions
+)
+
+unrealized_pnl = 0.0
+
+for position in positions:
+    position_df = market_data.get(position["symbol"])
+
+    if position_df is not None:
+        market_price = float(position_df["Close"].iloc[-1])
         unrealized_pnl += (
-            current_price - p["entry"]
-        ) * p["quantity"]
-
-    account_value = cash + open_value + unrealized_pnl
-
-    e1, e2, e3 = st.columns(3)
-
-    e1.metric("VIRTUAL CASH", f"{cash:.2f} USDT")
-    e2.metric("OPEN POSITIONS", f"{len(positions)} / 2")
-    e3.metric("ACCOUNT EQUITY", f"{account_value:.2f} USDT")
-
-    st.write("### Open simulated position")
-
-    trade_amount = st.number_input(
-        "Investment (USDT)",
-        min_value=1.0,
-        max_value=25.0,
-        value=25.0,
-        step=1.0,
-        key="trade_amount"
-    )
-
-    if st.button("🟢 BUY — SIMULATION ONLY"):
-
-        current_price = float(df["Close"].iloc[-1])
-
-        if len(positions) >= 2:
-            st.warning("Maximum of 2 open positions.")
-
-        elif trade_amount > st.session_state.paper_cash:
-            st.warning("Not enough virtual cash.")
-
-        else:
-
-            st.session_state.paper_positions.append({
-                "symbol": selected,
-                "entry": current_price,
-                "amount": trade_amount,
-                "quantity": trade_amount / current_price
-            })
-
-            st.session_state.paper_cash -= trade_amount
-
-            st.success("PAPER BUY EXECUTED!")
-            st.rerun()
-
-    st.write("### OPEN POSITIONS")
-
-    for i, position in enumerate(
-        st.session_state.paper_positions
-    ):
-
-        current_df = get_chart_data(position["symbol"])
-        current_price = float(current_df["Close"].iloc[-1])
-
-        pnl = (
-            current_price - position["entry"]
+            market_price - position["entry"]
         ) * position["quantity"]
 
-        st.write(f"**{position['symbol']}**")
+account_equity = cash + open_value + unrealized_pnl
 
-        p1, p2, p3 = st.columns(3)
+e1, e2, e3 = st.columns(3)
 
-        p1.metric("ENTRY", f"{position['entry']:.4f}")
-        p2.metric("CURRENT", f"{current_price:.4f}")
-        p3.metric("PNL", f"{pnl:+.2f} USDT")
+e1.metric("VIRTUAL CASH", f"{cash:.2f} USDT")
+e2.metric("OPEN POSITIONS", f"{len(positions)} / 2")
+e3.metric("ACCOUNT EQUITY", f"{account_equity:.2f} USDT")
 
-        if st.button(
-            "🔴 SELL POSITION",
-            key=f"sell_{i}"
-        ):
+st.write("### Open simulated position")
 
-            st.session_state.paper_cash += (
-                position["amount"] + pnl
-            )
+trade_amount = st.number_input(
+    "Investment (USDT)",
+    min_value=1.0,
+    max_value=25.0,
+    value=25.0,
+    step=1.0,
+    key="investment_amount"
+)
 
-            st.session_state.paper_history.append({
-                "Crypto": position["symbol"],
-                "Entry": position["entry"],
-                "Exit": current_price,
-                "Profit/Loss": round(pnl, 4)
-            })
+if st.button("🟢 BUY — SIMULATION ONLY"):
 
-            st.session_state.paper_positions.pop(i)
-            st.rerun()
+    if selected_df is None:
+        st.error("Cannot buy: market price unavailable.")
 
-    # ======================================
-    # TRADE HISTORY
-    # ======================================
+    elif len(st.session_state.paper_positions) >= 2:
+        st.warning("Maximum of 2 open positions.")
 
-    st.divider()
-    st.subheader("📜 TRADE HISTORY")
+    elif trade_amount > st.session_state.paper_cash:
+        st.warning("Not enough virtual cash.")
 
-    if st.session_state.paper_history:
+    else:
+        entry = float(selected_df["Close"].iloc[-1])
 
-        st.dataframe(
-            pd.DataFrame(
-                st.session_state.paper_history
-            ),
-            use_container_width=True,
-            hide_index=True
+        st.session_state.paper_positions.append({
+            "symbol": selected,
+            "entry": entry,
+            "amount": trade_amount,
+            "quantity": trade_amount / entry
+        })
+
+        st.session_state.paper_cash -= trade_amount
+
+        st.success("Simulated position opened!")
+        st.rerun()
+
+# ==========================================
+# 11. OPEN POSITIONS
+# ==========================================
+
+st.subheader("OPEN POSITIONS")
+
+if not st.session_state.paper_positions:
+    st.info("No open positions.")
+
+for i, position in enumerate(
+    st.session_state.paper_positions
+):
+
+    position_df = market_data.get(position["symbol"])
+
+    if position_df is None:
+        st.warning(
+            f"Price unavailable for {position['symbol']}. "
+            "Cannot calculate current PnL."
+        )
+        continue
+
+    market_price = float(position_df["Close"].iloc[-1])
+
+    pnl = (
+        market_price - position["entry"]
+    ) * position["quantity"]
+
+    st.write(f"**{position['symbol']}**")
+
+    p1, p2, p3 = st.columns(3)
+
+    p1.metric("ENTRY", f"{position['entry']:.4f}")
+    p2.metric("CURRENT", f"{market_price:.4f}")
+    p3.metric("PNL", f"{pnl:+.2f} USDT")
+
+    if st.button("🔴 SELL POSITION", key=f"sell_{i}"):
+
+        st.session_state.paper_cash += (
+            position["amount"] + pnl
         )
 
-    else:
-        st.info("No closed trades yet.")
+        st.session_state.paper_history.append({
+            "Crypto": position["symbol"],
+            "Entry": position["entry"],
+            "Exit": market_price,
+            "Profit/Loss": round(pnl, 4)
+        })
 
-    # ======================================
-    # BOSS AI
-    # ======================================
+        st.session_state.paper_positions.pop(i)
+        st.rerun()
 
-    st.divider()
-    st.header("🧠 BOSS AI — SYSTEM OVERVIEW")
+# ==========================================
+# 12. TRADE HISTORY
+# ==========================================
 
-    st.write(f"Selected asset: {selected}")
-    st.write(f"Technical signal: {signal}")
-    st.write(f"Virtual account equity: {account_value:.2f} USDT")
+st.divider()
+st.header("📜 TRADE HISTORY")
 
-    if signal == "COMPRA":
-        st.success("BOSS AI: Potential setup detected. Review before simulation.")
-    elif signal == "EVITAR":
-        st.warning("BOSS AI: Risk conditions detected. Avoid new entry.")
-    else:
-        st.info("BOSS AI: Waiting for a clearer setup.")
+if st.session_state.paper_history:
+    st.dataframe(
+        pd.DataFrame(st.session_state.paper_history),
+        use_container_width=True,
+        hide_index=True
+    )
+else:
+    st.info("No closed trades yet.")
 
-except Exception as e:
+# ==========================================
+# 13. BOSS AI
+# ==========================================
 
-    st.error("SYSTEM ERROR — MARKET OR ANALYSIS")
-    st.code(str(e))
+st.divider()
+st.header("🧠 BOSS AI — DECISION CENTER")
+
+st.write(f"Selected asset: {selected}")
+st.write(f"Technical signal: {selected_signal}")
+st.write(f"Market trend: {selected_trend}")
+st.write(f"Virtual equity: {account_equity:.2f} USDT")
+
+if selected_signal == "COMPRA":
+    st.success(
+        "BOSS AI: Potential setup detected. "
+        "Manual review before simulated entry."
+    )
+elif selected_signal == "EVITAR":
+    st.warning(
+        "BOSS AI: Conditions indicate caution."
+    )
+else:
+    st.info(
+        "BOSS AI: Waiting for a clearer setup."
+    )
+
+# ==========================================
+# 14. FOOTER
+# ==========================================
+
+st.divider()
 
 st.caption(
-    "AI TRADING TERMINAL | PAPER MODE | NO REAL ORDERS"
+    "AI TRADING TERMINAL | VERSION 2.0 | "
+    "PAPER MODE | NO REAL ORDERS"
 )
+
 
 
 
