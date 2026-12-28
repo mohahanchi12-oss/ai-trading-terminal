@@ -133,6 +133,90 @@ try:
     ]:
         st.write("🟢", agent, "— DEMO")
 
+    # EXECUTOR AI — PAPER TRADING
+    st.divider()
+    st.subheader("🤖 EXECUTOR AI — SIMULATED TRADING")
+
+    if "paper_cash" not in st.session_state:
+        st.session_state.paper_cash = 100.0
+        st.session_state.paper_positions = []
+        st.session_state.paper_history = []
+
+    cash = st.session_state.paper_cash
+    positions = st.session_state.paper_positions
+
+    st.metric("VIRTUAL CASH", f"{cash:.2f} USDT")
+    st.metric("OPEN POSITIONS", f"{len(positions)} / 2")
+
+    st.write("**Open simulated position**")
+
+    trade_amount = st.number_input(
+        "Investment (USDT)",
+        min_value=1.0,
+        max_value=25.0,
+        value=25.0,
+        step=1.0,
+        key="trade_amount"
+    )
+
+    if st.button("🟢 BUY — SIMULATION ONLY"):
+        current_price = float(df["Close"].iloc[-1])
+
+        if len(positions) >= 2:
+            st.warning("Maximum of 2 open positions.")
+        elif trade_amount > cash:
+            st.warning("Not enough virtual cash.")
+        else:
+            positions.append({
+                "symbol": selected,
+                "entry": current_price,
+                "amount": trade_amount,
+                "quantity": trade_amount / current_price
+            })
+            st.session_state.paper_cash -= trade_amount
+            st.success("Simulated position opened!")
+
+    st.write("**Open positions**")
+
+    for i, position in enumerate(positions):
+        market_price = float(
+            get_chart_data(position["symbol"])["Close"].iloc[-1]
+        )
+
+        pnl = (
+            (market_price - position["entry"])
+            * position["quantity"]
+        )
+
+        st.write(
+            f"{position['symbol']} | "
+            f"Entry: {position['entry']:.4f} | "
+            f"Current PnL: {pnl:+.2f} USDT"
+        )
+
+        if st.button("🔴 SELL POSITION", key=f"sell_{i}"):
+            st.session_state.paper_cash += (
+                position["amount"] + pnl
+            )
+
+            st.session_state.paper_history.append({
+                "Crypto": position["symbol"],
+                "Profit/Loss": round(pnl, 2)
+            })
+
+            positions.pop(i)
+            st.rerun()
+
+    st.write("**Closed trades**")
+
+    if st.session_state.paper_history:
+        st.dataframe(
+            pd.DataFrame(st.session_state.paper_history),
+            use_container_width=True
+        )
+    else:
+        st.info("No closed trades yet.")
+
     st.subheader("PAPER TRADING")
     
     st.divider()
