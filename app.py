@@ -869,3 +869,428 @@ st.caption(
     "AI TRADING TERMINAL 5.0 | SMART ANALYST | "
     "PAPER MODE | NO REAL ORDERS"
 )
+
+# ============================================================
+# AI TRADING TERMINAL 6.0 - BACKTEST AI
+# SOLO SIMULACION HISTORICA - NO OPERA CON DINERO REAL
+# ============================================================
+
+@st.cache_data(ttl=3600)
+def bt_get_history(symbol, limit=720):
+    exchange = ccxt.kraken({"enableRateLimit": True})
+    candles = exchange.fetch_ohlcv(
+        symbol,
+        timeframe="1h",
+        limit=limit
+    )
+
+    df = pd.DataFrame(
+        candles,
+        columns=["timestamp", "open", "high", "low", "close", "volume"]
+    )
+
+    df["timestamp"] = pd.to_datetime(
+        df["timestamp"], unit="ms"
+    )
+
+    return df
+
+
+def bt_indicators(df):
+    df = df.copy()
+
+    df["ema20"] = df["close"].ewm(
+        span=20, adjust=False
+    ).mean()
+
+    df["ema50"] = df["close"].ewm(
+        span=50, adjust=False
+    ).mean()
+
+    delta = df["close"].diff()
+    gains = delta.clip(lower=0)
+    losses = -delta.clip(upper=0)
+
+    avg_gain = gains.ewm(
+        alpha=1/14, adjust=False, min_periods=14
+    ).mean()
+
+    avg_loss = losses.ewm(
+        alpha=1/14, adjust=False, min_periods=14
+    ).mean()
+
+    rs = avg_gain / avg_loss.replace(0, np.nan)
+    df["rsi"] = 100 - (100 / (1 + rs))
+    df["rsi"] = df["rsi"].fillna(50)
+
+    df["momentum"] = (
+        df["close"] > df["close"].shift(3)
+    )
+
+    df["volume_avg"] = df["volume"].shift(1).rolling(20).mean()
+
+    df["volume_ratio"] = (
+        df["volume"] / df["volume_avg"].replace(0, np.nan)
+    )
+
+    df["volume_ratio"] = df["volume_ratio"].fillna(0)
+
+    return df
+
+
+def bt_calculate_score(row):
+    score = 0
+
+    if row["ema20"] > row["ema50"]:
+        score += 25
+
+    if 50 <= row["rsi"] <= 70:
+        score += 20
+
+    if row["momentum"]:
+        score += 30
+
+    if row["volume_ratio"] >= 1.2:
+        score += 25
+
+    return score
+
+
+def bt_run_backtest(df, capital=100):
+    df = bt_indicators(df)
+
+    initial_capital = capital
+    cash = capital
+    position = None
+
+    stop_loss = 0.03
+    take_profit = 0.06
+    investment = 25
+    fee_rate = 0.001
+
+    trades = []
+    equity_points = []
+
+    for i in range(55, len(df)):
+        row = df.iloc[i]
+        previous = df.iloc[i - 1]
+
+        current_open = float(row["open"])
+        current_close = float(row["close"])
+        current_high = float(row["high"])
+        current_low = float(row["low"])
+
+        # 1. Gestionar una posición abierta
+        if position is not None:
+            entry = position["entry"]
+            qty = position["qty"]
+
+            sl_price = entry * (1 - stop_loss)
+            tp_price = entry * (1 + take_profit)
+
+            exit_price = None
+            reason = None
+
+            # Si ambos niveles se tocan en la misma vela,
+            # asumimos primero el Stop Loss (criterio conservador).
+            if current_low <= sl_price:
+                exit_price = sl_price
+                reason = "STOP LOSS"
+
+            elif current_high >= tp_price:
+                exit_price = tp_price
+                reason = "TAKE PROFIT"
+
+            if exit_price is not None:
+                gross_value = qty * exit_price
+                exit_fee = gross_value * fee_rate
+                cash += gross_value - exit_fee
+
+                total_cost = position["cost"] + position["entry_fee"]
+                net_profit = cash - position["cash_before"]
+
+                trades.append({
+                    "Entrada": position["date"],
+                    "Salida": row["timestamp"],
+                    "Precio entrada": entry,
+                    "Precio salida": exit_price,
+                    "Resultado USDT": net_profit,
+                    "Motivo": reason
+                })
+
+                position = None
+
+        # 2. Buscar una entrada usando SOLO la vela anterior
+        if position is None:
+            score = bt_calculate_score(previous)
+
+            if score >= 80 and cash >= investment * (1 + fee_rate):
+                entry_price = current_open
+
+                entry_fee = investment * fee_rate
+                qty = investment / entry_price
+
+                cash_before = cash
+                cash -= investment + entry_fee
+
+                position = {
+                    "entry": entry_price,
+                    "qty": qty,
+                    "cost": investment,
+                    "entry_fee": entry_fee,
+                    "cash_before": cash_before,
+                    "date": row["timestamp"]
+                }
+
+        # 3. Calcular el valor total de la cuenta
+        if position is not None:
+            equity = cash + position["qty"] * current_close
+        else:
+            equity = cash
+
+        equity_points.append({
+            "Fecha": row["timestamp"],
+            "Capital": equity
+        })
+
+    # 4. Cerrar cualquier posición que siga abierta
+    if position is not None:
+        last_price = float(df.iloc[-1]["close"])
+
+        gross_value = position["qty"] * last_price
+        exit_fee = gross_value * fee_rate
+        cash += gross_value - exit_fee
+
+        net_profit = cash - position["cash_before"]
+
+        trades.append({
+            "Entrada": position["date"],
+            "Salida": df.iloc[-1]["timestamp"],
+            "Precio entrada": position["entry"],
+            "Precio salida": last_price,
+            "Resultado USDT": net_profit,
+            "Motivo": "FIN DE DATOS"
+        })
+
+        position = None
+
+        if equity_points:
+            equity_points[-1]["Capital"] = cash
+
+    # 5. Calcular Buy & Hold como referencia
+    first_price = float(df.iloc[55]["close"])
+    last_price = float(df.iloc[-1]["close"])
+
+    bh_qty = (initial_capital * (1 - fee_rate)) / first_price
+    bh_value = bh_qty * last_price * (1 - fee_rate)
+    bh_return = (bh_value / initial_capital - 1) * 100
+
+    # 6. Estadísticas
+    final_capital = cash
+    total_return = (
+        (final_capital / initial_capital) - 1
+    ) * 100
+
+    winners = [
+        t for t in trades if t["Resultado USDT"] > 0
+    ]
+
+    losers = [
+        t for t in trades if t["Resultado USDT"] <= 0
+    ]
+
+    win_rate = (
+        len(winners) / len(trades) * 100
+        if trades else 0
+    )
+
+    equity_df = pd.DataFrame(equity_points)
+
+    if not equity_df.empty:
+        equity_df["Maximo"] = equity_df["Capital"].cummax()
+
+        drawdown = (
+            equity_df["Capital"] / equity_df["Maximo"] - 1
+        ) * 100
+
+        max_drawdown = abs(float(drawdown.min()))
+    else:
+        max_drawdown = 0
+
+    return {
+        "final_capital": final_capital,
+        "return": total_return,
+        "trades": trades,
+        "win_rate": win_rate,
+        "max_drawdown": max_drawdown,
+        "buy_hold": bh_return,
+        "equity": equity_df
+    }
+
+
+# ============================================================
+# INTERFAZ BACKTEST AI
+# ============================================================
+
+st.divider()
+
+st.header("BACKTEST AI")
+st.caption("Pruebas históricas de estrategias · PAPER MODE")
+
+st.warning(
+    "Simulación educativa. Los resultados históricos no garantizan "
+    "beneficios futuros. No se envían órdenes reales."
+)
+
+bt_col1, bt_col2 = st.columns(2)
+
+with bt_col1:
+    bt_symbol = st.selectbox(
+        "Criptomoneda",
+        ["BTC/USD", "ETH/USD", "SOL/USD"],
+        key="bt_symbol"
+    )
+
+with bt_col2:
+    bt_days = st.selectbox(
+        "Periodo histórico",
+        [7, 14, 30],
+        index=2,
+        format_func=lambda x: f"{x} días",
+        key="bt_days"
+    )
+
+st.caption(
+    "Velas de 1 hora · Capital inicial: 100 USDT · "
+    "Inversión por operación: 25 USDT · "
+    "Comisión: 0,1% por operación."
+)
+
+if st.button("EJECUTAR BACKTEST", type="primary", key="run_backtest"):
+
+    try:
+        with st.spinner("Analizando datos históricos de Kraken..."):
+
+            bt_market = bt_get_history(bt_symbol, 720)
+
+            # Excluir la última vela, que puede estar incompleta
+            if len(bt_market) > 1:
+                bt_market = bt_market.iloc[:-1].copy()
+
+            # Seleccionar periodo
+            bt_cutoff = (
+                bt_market["timestamp"].max()
+                - pd.Timedelta(days=bt_days)
+            )
+
+            bt_market = bt_market[
+                bt_market["timestamp"] >= bt_cutoff
+            ].copy()
+
+            if len(bt_market) < 60:
+                st.error("No hay suficientes datos históricos.")
+            else:
+                bt_result = bt_run_backtest(
+                    bt_market,
+                    capital=100
+                )
+
+                st.success("BACKTEST COMPLETADO")
+
+                m1, m2, m3, m4 = st.columns(4)
+
+                m1.metric(
+                    "Capital final",
+                    f'{bt_result["final_capital"]:.2f} USDT'
+                )
+
+                m2.metric(
+                    "Rentabilidad",
+                    f'{bt_result["return"]:+.2f}%'
+                )
+
+                m3.metric(
+                    "Win rate",
+                    f'{bt_result["win_rate"]:.1f}%'
+                )
+
+                m4.metric(
+                    "Max Drawdown",
+                    f'{bt_result["max_drawdown"]:.2f}%'
+                )
+
+                st.subheader("PERFORMANCE AI")
+
+                st.write(
+                    f'Operaciones cerradas: {len(bt_result["trades"])}'
+                )
+
+                st.write(
+                    f'Buy & Hold: {bt_result["buy_hold"]:+.2f}%'
+                )
+
+                st.write(
+                    f'Estrategia AI: {bt_result["return"]:+.2f}%'
+                )
+
+                st.subheader("EQUITY CURVE")
+
+                if not bt_result["equity"].empty:
+                    bt_chart = bt_result["equity"].set_index("Fecha")
+
+                    st.line_chart(
+                        bt_chart[["Capital"]],
+                        height=300
+                    )
+
+                st.subheader("TRADE HISTORY")
+
+                if bt_result["trades"]:
+                    bt_trades_df = pd.DataFrame(
+                        bt_result["trades"]
+                    )
+
+                    st.dataframe(
+                        bt_trades_df,
+                        use_container_width=True,
+                        hide_index=True
+                    )
+                else:
+                    st.info(
+                        "No se encontraron operaciones con esta estrategia."
+                    )
+
+                st.subheader("BOSS AI — INFORME")
+
+                if bt_result["return"] > bt_result["buy_hold"]:
+                    st.write(
+                        "La estrategia superó a Buy & Hold en este periodo."
+                    )
+                elif bt_result["return"] < bt_result["buy_hold"]:
+                    st.write(
+                        "Buy & Hold obtuvo mejor resultado en este periodo."
+                    )
+                else:
+                    st.write(
+                        "La estrategia y Buy & Hold obtuvieron resultados iguales."
+                    )
+
+                if bt_result["max_drawdown"] > 15:
+                    st.warning(
+                        "Riesgo histórico elevado: drawdown superior al 15%."
+                    )
+                else:
+                    st.info(
+                        "Drawdown histórico igual o inferior al 15%."
+                    )
+
+                st.caption(
+                    "El backtest ejecuta señales al abrir la vela siguiente. "
+                    "Si Stop Loss y Take Profit aparecen tocados en una misma "
+                    "vela, se supone que se ejecuta primero el Stop Loss. "
+                    "No incluye deslizamiento ni garantías de ejecución."
+                )
+
+    except Exception as bt_error:
+        st.error(f"Error en el backtest: {bt_error}")
+
