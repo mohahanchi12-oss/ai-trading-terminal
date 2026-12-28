@@ -3218,5 +3218,289 @@ st.caption(
     "Sin órdenes reales ni conexión de wallets."
 )
 
+# ============================================================
+# AI TRADING TERMINAL 13.0 — AUTO SIGNALS AI
+# READ ONLY / PAPER MODE
+# ============================================================
+
+import pandas as pd
+import streamlit as st
+
+
+def at13_num(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def at13_memecoin_signal(row):
+    liquidity = at13_num(row.get("Liquidez USD", 0))
+    volume = at13_num(row.get("Volumen 24h", 0))
+    change1 = at13_num(row.get("Cambio 1h %", 0))
+    change6 = at13_num(row.get("Cambio 6h %", 0))
+    buys = at13_num(row.get("Compras 24h", 0))
+    sells = at13_num(row.get("Ventas 24h", 0))
+
+    score = 0
+    reasons = []
+
+    if liquidity < 20000:
+        return 0, "EVITAR", "Liquidez inferior a 20.000 USD"
+
+    score += 20
+    reasons.append("Liquidez suficiente")
+
+    if volume <= 0:
+        return 0, "EVITAR", "Volumen no disponible"
+
+    ratio = volume / liquidity
+
+    if ratio >= 2:
+        score += 25
+        reasons.append("Volumen muy elevado")
+    elif ratio >= 1:
+        score += 18
+        reasons.append("Buen volumen")
+    elif ratio >= 0.3:
+        score += 10
+        reasons.append("Volumen moderado")
+
+    if change1 > 0 and change6 > 0:
+        score += 25
+        reasons.append("Momentum positivo")
+    elif change1 > 0 or change6 > 0:
+        score += 12
+        reasons.append("Momentum mixto")
+    else:
+        reasons.append("Momentum negativo")
+
+    total = buys + sells
+
+    if total > 0:
+        buy_ratio = buys / total
+
+        if buy_ratio >= 0.65:
+            score += 20
+            reasons.append("Presión compradora")
+        elif buy_ratio >= 0.52:
+            score += 12
+            reasons.append("Compras superiores a ventas")
+        else:
+            reasons.append("Presión vendedora")
+    else:
+        return 0, "EVITAR", "Compras y ventas no disponibles"
+
+    if score >= 75:
+        signal = "ENTRAR"
+    elif score >= 50:
+        signal = "ESPERAR"
+    else:
+        signal = "EVITAR"
+
+    return score, signal, " | ".join(reasons)
+
+
+def at13_perp_signal(row):
+    change = at13_num(row.get("Cambio 24h %", 0))
+    volume = at13_num(row.get("Volumen 24h", 0))
+    funding = at13_num(row.get("Funding %", 0))
+    oi = at13_num(row.get("Open Interest", 0))
+
+    score = 0
+    reasons = []
+
+    if volume <= 0 or oi <= 0:
+        return 0, "EVITAR", "Volumen u open interest no disponible", "NEUTRAL"
+
+    direction = "LONG" if change >= 0 else "SHORT"
+
+    score += 20
+    reasons.append("Mercado con actividad")
+
+    if abs(change) >= 5:
+        score += 25
+        reasons.append("Movimiento fuerte")
+    elif abs(change) >= 2:
+        score += 18
+        reasons.append("Movimiento moderado")
+    elif abs(change) >= 0.5:
+        score += 10
+        reasons.append("Movimiento ligero")
+
+    if direction == "LONG" and funding > 0.05:
+        score -= 15
+        reasons.append("Funding elevado para LONG")
+    elif direction == "SHORT" and funding < -0.05:
+        score -= 15
+        reasons.append("Funding desfavorable para SHORT")
+    else:
+        score += 15
+        reasons.append("Funding sin penalización elevada")
+
+    if volume >= 10000000:
+        score += 20
+        reasons.append("Volumen alto")
+    elif volume >= 1000000:
+        score += 12
+        reasons.append("Volumen aceptable")
+
+    if abs(change) < 0.5:
+        score -= 10
+        reasons.append("Poco movimiento")
+
+    score = max(0, min(100, score))
+
+    if score >= 75:
+        signal = "ENTRAR"
+    elif score >= 50:
+        signal = "ESPERAR"
+    else:
+        signal = "EVITAR"
+
+    return score, signal, " | ".join(reasons), direction
+
+
+# ------------------------------------------------------------
+# ANALISIS DE MERCADOS
+# ------------------------------------------------------------
+
+st.divider()
+st.header("🧠 AI TRADING TERMINAL 13.0")
+st.subheader("AUTO SIGNALS AI")
+
+at13_memes = at12_memes.copy() if isinstance(
+    at12_memes, pd.DataFrame
+) else pd.DataFrame()
+
+at13_perps = at12_perps.copy() if isinstance(
+    at12_perps, pd.DataFrame
+) else pd.DataFrame()
+
+at13_meme_results = []
+at13_perp_results = []
+
+for _, row in at13_memes.iterrows():
+    score, signal, reason = at13_memecoin_signal(row)
+
+    at13_meme_results.append({
+        "Token": row.get("Token", ""),
+        "Nombre": row.get("Nombre", ""),
+        "Precio USD": at13_num(row.get("Precio USD", 0)),
+        "Liquidez USD": at13_num(row.get("Liquidez USD", 0)),
+        "Volumen 24h": at13_num(row.get("Volumen 24h", 0)),
+        "Score": score,
+        "Señal": signal,
+        "Motivo": reason
+    })
+
+for _, row in at13_perps.iterrows():
+    score, signal, reason, direction = at13_perp_signal(row)
+
+    at13_perp_results.append({
+        "Mercado": row.get("Mercado", ""),
+        "Dirección": direction,
+        "Cambio 24h %": at13_num(row.get("Cambio 24h %", 0)),
+        "Funding %": at13_num(row.get("Funding %", 0)),
+        "Score": score,
+        "Señal": signal,
+        "Motivo": reason
+    })
+
+at13_meme_df = pd.DataFrame(at13_meme_results)
+at13_perp_df = pd.DataFrame(at13_perp_results)
+
+if not at13_meme_df.empty:
+    at13_meme_df = at13_meme_df.sort_values(
+        "Score", ascending=False
+    )
+
+if not at13_perp_df.empty:
+    at13_perp_df = at13_perp_df.sort_values(
+        "Score", ascending=False
+    )
+
+# ------------------------------------------------------------
+# RESUMEN
+# ------------------------------------------------------------
+
+at13_all_signals = []
+
+if not at13_meme_df.empty:
+    at13_all_signals.extend(
+        at13_meme_df["Señal"].tolist()
+    )
+
+if not at13_perp_df.empty:
+    at13_all_signals.extend(
+        at13_perp_df["Señal"].tolist()
+    )
+
+at13_entries = at13_all_signals.count("ENTRAR")
+at13_waiting = at13_all_signals.count("ESPERAR")
+at13_avoided = at13_all_signals.count("EVITAR")
+
+a1, a2, a3, a4 = st.columns(4)
+
+a1.metric("Señales analizadas", len(at13_all_signals))
+a2.metric("🟢 ENTRAR", at13_entries)
+a3.metric("🟡 ESPERAR", at13_waiting)
+a4.metric("🔴 EVITAR", at13_avoided)
+
+# ------------------------------------------------------------
+# TABLAS
+# ------------------------------------------------------------
+
+tab13_meme, tab13_perp = st.tabs([
+    "🚀 MEMECOINS",
+    "📊 PERPETUALS"
+])
+
+with tab13_meme:
+    st.write("### Ranking de memecoins")
+
+    if at13_meme_df.empty:
+        st.warning("No hay datos suficientes.")
+    else:
+        st.dataframe(
+            at13_meme_df,
+            use_container_width=True,
+            hide_index=True
+        )
+
+        best_meme = at13_meme_df.iloc[0]
+
+        st.write("### Mejor oportunidad detectada")
+        st.write(f"**Token:** {best_meme['Nombre']}")
+        st.write(f"**Score:** {best_meme['Score']}/100")
+        st.write(f"**Señal:** {best_meme['Señal']}")
+        st.write(f"**Motivo:** {best_meme['Motivo']}")
+
+with tab13_perp:
+    st.write("### Ranking de mercados perpetuos")
+
+    if at13_perp_df.empty:
+        st.warning("No hay datos suficientes.")
+    else:
+        st.dataframe(
+            at13_perp_df,
+            use_container_width=True,
+            hide_index=True
+        )
+
+        best_perp = at13_perp_df.iloc[0]
+
+        st.write("### Mejor oportunidad detectada")
+        st.write(f"**Mercado:** {best_perp['Mercado']}")
+        st.write(f"**Dirección:** {best_perp['Dirección']}")
+        st.write(f"**Score:** {best_perp['Score']}/100")
+        st.write(f"**Señal:** {best_perp['Señal']}")
+        st.write(f"**Motivo:** {best_perp['Motivo']}")
+
+st.caption(
+    "AI TRADING TERMINAL 13.0 | "
+    "Scoring experimental, no probabilidad de éxito | PAPER MODE"
+)
+
 
 
