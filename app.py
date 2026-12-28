@@ -1738,4 +1738,270 @@ if st.button(
 
     except Exception as bt_error:
         st.error(f"Error en el backtest: {bt_error}")
+        
+# ============================================================
+# AI TRADING TERMINAL 8.0 - MULTI COIN AI
+# SOLO PAPER BACKTEST
+# ============================================================
+
+st.divider()
+st.header("AI TRADING TERMINAL 8.0")
+st.subheader("MULTI-COIN AI")
+st.caption("BTC · ETH · SOL | Comparacion de estrategias")
+
+st.warning(
+    "Pruebas historicas exclusivamente. No realiza operaciones reales "
+    "ni garantiza resultados futuros."
+)
+
+bt8_periods = st.multiselect(
+    "Periodos que quieres comparar",
+    [7, 14, 30],
+    default=[7, 14, 30],
+    key="bt8_periods"
+)
+
+st.write(
+    "Se probaran 36 combinaciones por moneda y periodo, "
+    "con entrenamiento del 70% y validacion del 30%."
+)
+
+if st.button(
+    "INICIAR MULTI-COIN AI",
+    type="primary",
+    key="bt8_start"
+):
+
+    if not bt8_periods:
+        st.warning("Selecciona al menos un periodo.")
+
+    else:
+        bt8_rows = []
+        bt8_errors = []
+
+        try:
+            with st.spinner(
+                "Analizando BTC, ETH y SOL. Esto puede tardar..."
+            ):
+
+                bt8_symbols = [
+                    "BTC/USD",
+                    "ETH/USD",
+                    "SOL/USD"
+                ]
+
+                for symbol in bt8_symbols:
+
+                    try:
+                        # Descargar datos historicos
+                        raw = bt_get_history(symbol, 720)
+
+                        # Excluir vela posiblemente incompleta
+                        raw = raw.iloc[:-1].copy()
+
+                        for days in bt8_periods:
+
+                            cutoff = (
+                                raw["timestamp"].max()
+                                - pd.Timedelta(days=days)
+                            )
+
+                            period_data = raw[
+                                raw["timestamp"] >= cutoff
+                            ].copy()
+
+                            if len(period_data) < 100:
+                                bt8_errors.append(
+                                    f"{symbol} - {days} dias: "
+                                    "datos insuficientes"
+                                )
+                                continue
+
+                            # Ejecutar optimizador 7.0
+                            result = bt7_optimizer(period_data)
+
+                            best = result["best"]
+                            validation = result["validation"]
+                            params = best["params"]
+
+                            bt8_rows.append({
+                                "Moneda": symbol,
+                                "Periodo": f"{days} dias",
+                                "Entrenamiento": round(
+                                    best["train"]["return"], 2
+                                ),
+                                "Validacion": round(
+                                    validation["return"], 2
+                                ),
+                                "Win rate": round(
+                                    validation["win_rate"], 1
+                                ),
+                                "Operaciones": validation["trades"],
+                                "Drawdown": round(
+                                    validation["drawdown"], 2
+                                ),
+                                "Buy & Hold": round(
+                                    result["buy_hold"], 2
+                                ),
+                                "RSI max": params["rsi_max"],
+                                "Volumen": params["volume"],
+                                "Tendencia": (
+                                    "ON" if params["trend"] else "OFF"
+                                ),
+                                "Momentum": (
+                                    "ON" if params["momentum"] else "OFF"
+                                )
+                            })
+
+                    except Exception as coin_error:
+                        bt8_errors.append(
+                            f"{symbol}: {coin_error}"
+                        )
+
+            if bt8_rows:
+
+                bt8_df = pd.DataFrame(bt8_rows)
+
+                st.success(
+                    f"Analisis completado: {len(bt8_rows)} pruebas."
+                )
+
+                st.subheader("GLOBAL PERFORMANCE")
+
+                positive = int(
+                    (bt8_df["Validacion"] > 0).sum()
+                )
+
+                total = len(bt8_df)
+
+                c1, c2, c3 = st.columns(3)
+
+                c1.metric("Pruebas", total)
+
+                c2.metric(
+                    "Validaciones positivas",
+                    f"{positive}/{total}"
+                )
+
+                c3.metric(
+                    "Porcentaje positivo",
+                    f"{positive / total * 100:.1f}%"
+                )
+
+                st.subheader("COMPARACION MULTI-COIN")
+
+                st.dataframe(
+                    bt8_df[
+                        [
+                            "Moneda",
+                            "Periodo",
+                            "Entrenamiento",
+                            "Validacion",
+                            "Win rate",
+                            "Operaciones",
+                            "Drawdown",
+                            "Buy & Hold"
+                        ]
+                    ],
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                st.subheader("STRATEGY RANKING")
+
+                # Solo pruebas con al menos 3 operaciones
+                reliable = bt8_df[
+                    bt8_df["Operaciones"] >= 3
+                ].copy()
+
+                if not reliable.empty:
+
+                    reliable = reliable.sort_values(
+                        by=["Validacion", "Drawdown"],
+                        ascending=[False, True]
+                    )
+
+                    st.dataframe(
+                        reliable[
+                            [
+                                "Moneda",
+                                "Periodo",
+                                "Validacion",
+                                "Drawdown",
+                                "Operaciones",
+                                "RSI max",
+                                "Volumen",
+                                "Tendencia",
+                                "Momentum"
+                            ]
+                        ],
+                        use_container_width=True,
+                        hide_index=True
+                    )
+
+                    winner = reliable.iloc[0]
+
+                    st.subheader("BOSS AI — MEJOR RESULTADO")
+
+                    st.write(
+                        f"Moneda: {winner['Moneda']}"
+                    )
+
+                    st.write(
+                        f"Periodo: {winner['Periodo']}"
+                    )
+
+                    st.write(
+                        f"Validacion: {winner['Validacion']:+.2f}%"
+                    )
+
+                    st.write(
+                        f"Drawdown: {winner['Drawdown']:.2f}%"
+                    )
+
+                    st.caption(
+                        "Es la mejor prueba de esta comparacion, "
+                        "no una recomendacion de compra."
+                    )
+
+                else:
+                    st.warning(
+                        "Ninguna prueba tuvo al menos 3 operaciones "
+                        "en validacion. No hay evidencia suficiente."
+                    )
+
+                st.subheader("RENTABILIDAD POR MONEDA")
+
+                coin_chart = bt8_df.pivot(
+                    index="Periodo",
+                    columns="Moneda",
+                    values="Validacion"
+                )
+
+                st.bar_chart(
+                    coin_chart,
+                    height=300
+                )
+
+                st.caption(
+                    "Cada moneda y periodo se optimiza por separado. "
+                    "Los resultados son historicos y no equivalen "
+                    "a una cartera que opere simultaneamente."
+                )
+
+            else:
+                st.error(
+                    "No se pudo completar ninguna prueba."
+                )
+
+            if bt8_errors:
+                with st.expander("Avisos y errores"):
+                    for message in bt8_errors:
+                        st.write(message)
+
+        except Exception as error:
+            st.error(
+                f"Error general en Multi-Coin AI: {error}"
+            )
+
 
