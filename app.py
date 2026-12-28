@@ -30,14 +30,14 @@ st.success("SYSTEM ONLINE — SIMULATION ONLY")
 # Datos públicos del mercado
 @st.cache_data(ttl=60)
 def get_market_data():
-    exchange = ccxt.binance({
-        "enableRateLimit": True
-    })
-    candles = exchange.fetch_ohlcv(
-        "BTC/USDT",
-        timeframe="1h",
-        limit=100
-    )
+    exchange = ccxt.kraken({
+    "enableRateLimit": True
+})
+candles = exchange.fetch_ohlcv(
+    "BTC/USD",
+    timeframe="1h",
+    limit=100
+)
     df = pd.DataFrame(
         candles,
         columns=["Time", "Open", "High", "Low", "Close", "Volume"]
