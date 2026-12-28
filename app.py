@@ -2806,5 +2806,417 @@ st.caption(
     "READ ONLY | PAPER MODE"
 )
 
+# ============================================================
+# AI TRADING TERMINAL 12.0 — PAPER EXECUTOR
+# ============================================================
+
+import streamlit as st
+import pandas as pd
+from datetime import datetime
+
+# CONFIGURACION PAPER
+AT12_CAPITAL_INICIAL = 100.0
+AT12_MAX_OPERACION = 25.0
+AT12_MAX_POSICIONES = 2
+AT12_STOP_LOSS = -3.0
+AT12_TAKE_PROFIT = 6.0
+
+# ESTADO DEL SISTEMA
+if "at12_cash" not in st.session_state:
+    st.session_state.at12_cash = AT12_CAPITAL_INICIAL
+
+if "at12_positions" not in st.session_state:
+    st.session_state.at12_positions = []
+
+if "at12_history" not in st.session_state:
+    st.session_state.at12_history = []
+
+
+def at12_number(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def at12_current_price(position, memes, perps):
+    try:
+        if position["tipo"] == "MEMECOIN":
+            rows = memes[
+                memes["Direccion"].astype(str) == str(position["key"])
+            ]
+            if not rows.empty:
+                return at12_number(rows.iloc[0]["Precio USD"])
+
+        if position["tipo"] == "PERP":
+            rows = perps[
+                perps["Mercado"].astype(str) == str(position["key"])
+            ]
+            if not rows.empty:
+                return at12_number(rows.iloc[0]["Mark Price"])
+
+    except Exception:
+        pass
+
+    return 0.0
+
+
+def at12_close_position(index, price, reason):
+    position = st.session_state.at12_positions[index]
+
+    entry = position["entrada"]
+    investment = position["inversion"]
+
+    if entry <= 0 or price <= 0:
+        return
+
+    direction = 1 if position["direccion"] == "LONG" else -1
+    change_pct = ((price - entry) / entry) * 100 * direction
+    profit = investment * change_pct / 100
+
+    st.session_state.at12_cash += investment + profit
+
+    st.session_state.at12_history.append({
+        "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "Activo": position["activo"],
+        "Tipo": position["tipo"],
+        "Direccion": position["direccion"],
+        "Entrada": entry,
+        "Salida": price,
+        "Inversion": investment,
+        "Resultado USDT": round(profit, 4),
+        "Resultado %": round(change_pct, 2),
+        "Motivo": reason
+    })
+
+    st.session_state.at12_positions.pop(index)
+
+
+# OBTENER DATOS ACTUALES
+try:
+    at12_memes = at9_get_memecoins()
+    if not isinstance(at12_memes, pd.DataFrame):
+        at12_memes = pd.DataFrame()
+except Exception:
+    at12_memes = pd.DataFrame()
+
+try:
+    at12_perps = at9_get_perps()
+    if not isinstance(at12_perps, pd.DataFrame):
+        at12_perps = pd.DataFrame()
+except Exception:
+    at12_perps = pd.DataFrame()
+
+
+# COMPROBAR STOP LOSS Y TAKE PROFIT
+at12_remaining = []
+
+for position in st.session_state.at12_positions:
+    current = at12_current_price(position, at12_memes, at12_perps)
+
+    if current <= 0:
+        at12_remaining.append(position)
+        continue
+
+    direction = 1 if position["direccion"] == "LONG" else -1
+    change = ((current - position["entrada"]) /
+              position["entrada"]) * 100 * direction
+
+    if change <= AT12_STOP_LOSS:
+        st.session_state.at12_cash += (
+            position["inversion"] +
+            position["inversion"] * change / 100
+        )
+
+        st.session_state.at12_history.append({
+            "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "Activo": position["activo"],
+            "Tipo": position["tipo"],
+            "Direccion": position["direccion"],
+            "Entrada": position["entrada"],
+            "Salida": current,
+            "Inversion": position["inversion"],
+            "Resultado USDT": round(position["inversion"] * change / 100, 4),
+            "Resultado %": round(change, 2),
+            "Motivo": "STOP LOSS"
+        })
+
+    elif change >= AT12_TAKE_PROFIT:
+        st.session_state.at12_cash += (
+            position["inversion"] +
+            position["inversion"] * change / 100
+        )
+
+        st.session_state.at12_history.append({
+            "Fecha": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "Activo": position["activo"],
+            "Tipo": position["tipo"],
+            "Direccion": position["direccion"],
+            "Entrada": position["entrada"],
+            "Salida": current,
+            "Inversion": position["inversion"],
+            "Resultado USDT": round(position["inversion"] * change / 100, 4),
+            "Resultado %": round(change, 2),
+            "Motivo": "TAKE PROFIT"
+        })
+
+    else:
+        at12_remaining.append(position)
+
+st.session_state.at12_positions = at12_remaining
+
+
+# INTERFAZ
+st.divider()
+st.header("🤖 AI TRADING TERMINAL 12.0")
+st.subheader("PAPER EXECUTOR — SIMULATED TRADING")
+
+at12_invested = sum(
+    p["inversion"] for p in st.session_state.at12_positions
+)
+
+at12_unrealized = 0.0
+
+for position in st.session_state.at12_positions:
+    price = at12_current_price(position, at12_memes, at12_perps)
+    if price > 0 and position["entrada"] > 0:
+        direction = 1 if position["direccion"] == "LONG" else -1
+        pct = ((price - position["entrada"]) /
+               position["entrada"]) * 100 * direction
+        at12_unrealized += position["inversion"] * pct / 100
+
+at12_total = (
+    st.session_state.at12_cash +
+    at12_invested +
+    at12_unrealized
+)
+
+c1, c2, c3, c4 = st.columns(4)
+
+c1.metric("💰 CASH", f"{st.session_state.at12_cash:.2f} USDT")
+c2.metric("📊 INVERTIDO", f"{at12_invested:.2f} USDT")
+c3.metric("📈 PNL ABIERTO", f"{at12_unrealized:+.2f} USDT")
+c4.metric("🏦 VALOR TOTAL", f"{at12_total:.2f} USDT")
+
+st.caption(
+    f"Máximo por operación: {AT12_MAX_OPERACION} USDT | "
+    f"Posiciones: {len(st.session_state.at12_positions)}/"
+    f"{AT12_MAX_POSICIONES} | "
+    f"SL: {AT12_STOP_LOSS}% | TP: +{AT12_TAKE_PROFIT}%"
+)
+
+# APERTURA DE OPERACIONES
+tab_meme, tab_perp = st.tabs([
+    "🚀 MEMECOINS SOLANA",
+    "📊 PERPETUALS"
+])
+
+
+def at12_open_trade(tipo, activo, key, price, direction):
+    if price <= 0:
+        st.error("Precio no válido.")
+        return
+
+    if len(st.session_state.at12_positions) >= AT12_MAX_POSICIONES:
+        st.error("Has alcanzado el máximo de posiciones.")
+        return
+
+    investment = min(
+        AT12_MAX_OPERACION,
+        st.session_state.at12_cash
+    )
+
+    if investment <= 0:
+        st.error("No queda capital disponible.")
+        return
+
+    st.session_state.at12_cash -= investment
+
+    st.session_state.at12_positions.append({
+        "tipo": tipo,
+        "activo": str(activo),
+        "key": str(key),
+        "direccion": direction,
+        "entrada": price,
+        "inversion": investment,
+        "fecha": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    })
+
+    st.success(
+        f"OPERACIÓN SIMULADA ABIERTA: {activo} — "
+        f"{direction} — {investment:.2f} USDT"
+    )
+
+
+with tab_meme:
+    st.subheader("Memecoins disponibles")
+
+    if at12_memes.empty:
+        st.warning("No hay memecoins disponibles en este momento.")
+    else:
+        meme_options = []
+
+        for i, row in at12_memes.iterrows():
+            name = str(row.get("Nombre", "Token"))
+            token = str(row.get("Token", ""))
+            price = at12_number(row.get("Precio USD", 0))
+            meme_options.append(
+                f"{i} | {name} ({token}) | ${price:.8f}"
+            )
+
+        selected_meme = st.selectbox(
+            "Selecciona una memecoin",
+            meme_options,
+            key="at12_meme_select"
+        )
+
+        meme_index = int(selected_meme.split("|")[0].strip())
+        meme_row = at12_memes.loc[meme_index]
+
+        meme_name = str(meme_row.get("Nombre", "Token"))
+        meme_price = at12_number(meme_row.get("Precio USD", 0))
+        meme_address = str(meme_row.get("Direccion", ""))
+
+        st.write(f"**Activo:** {meme_name}")
+        st.write(f"**Precio:** ${meme_price:.10f}")
+        st.write(
+            f"**Liquidez:** "
+            f"${at12_number(meme_row.get('Liquidez USD', 0)):,.2f}"
+        )
+
+        if st.button("🟢 COMPRAR EN PAPER", key="at12_buy_meme"):
+            at12_open_trade(
+                "MEMECOIN",
+                meme_name,
+                meme_address,
+                meme_price,
+                "LONG"
+            )
+
+
+with tab_perp:
+    st.subheader("Mercados perpetuos")
+
+    if at12_perps.empty:
+        st.warning("No hay mercados perpetuos disponibles.")
+    else:
+        perp_options = at12_perps["Mercado"].astype(str).tolist()
+
+        selected_perp = st.selectbox(
+            "Selecciona un mercado",
+            perp_options,
+            key="at12_perp_select"
+        )
+
+        perp_rows = at12_perps[
+            at12_perps["Mercado"].astype(str) == selected_perp
+        ]
+
+        if not perp_rows.empty:
+            perp_row = perp_rows.iloc[0]
+            perp_price = at12_number(perp_row.get("Mark Price", 0))
+
+            st.write(f"**Mercado:** {selected_perp}")
+            st.write(f"**Mark Price:** ${perp_price:,.6f}")
+            st.write(
+                f"**Cambio 24h:** "
+                f"{at12_number(perp_row.get('Cambio 24h %', 0)):+.2f}%"
+            )
+            st.write(
+                f"**Funding:** "
+                f"{at12_number(perp_row.get('Funding %', 0)):.4f}%"
+            )
+
+            direction = st.radio(
+                "Dirección simulada",
+                ["LONG", "SHORT"],
+                horizontal=True,
+                key="at12_perp_direction"
+            )
+
+            if st.button("⚡ ABRIR PERP EN PAPER", key="at12_open_perp"):
+                at12_open_trade(
+                    "PERP",
+                    selected_perp,
+                    selected_perp,
+                    perp_price,
+                    direction
+                )
+
+
+# POSICIONES ABIERTAS
+st.divider()
+st.subheader("📂 OPEN POSITIONS")
+
+if not st.session_state.at12_positions:
+    st.info("No hay posiciones abiertas.")
+else:
+    for i, position in enumerate(st.session_state.at12_positions):
+        current = at12_current_price(
+            position, at12_memes, at12_perps
+        )
+
+        if current > 0:
+            direction = 1 if position["direccion"] == "LONG" else -1
+            pct = (
+                (current - position["entrada"]) /
+                position["entrada"]
+            ) * 100 * direction
+
+            pnl = position["inversion"] * pct / 100
+        else:
+            pct = 0.0
+            pnl = 0.0
+
+        with st.container(border=True):
+            st.write(
+                f"**{position['activo']}** — "
+                f"{position['tipo']} — {position['direccion']}"
+            )
+            st.write(f"Entrada: ${position['entrada']:.10f}")
+            st.write(f"Precio actual: ${current:.10f}")
+            st.write(f"Inversión: {position['inversion']:.2f} USDT")
+            st.write(f"Resultado: {pnl:+.2f} USDT ({pct:+.2f}%)")
+
+            if st.button(
+                "Cerrar posición",
+                key=f"at12_close_{i}"
+            ):
+                if current > 0:
+                    at12_close_position(i, current, "CIERRE MANUAL")
+                    st.rerun()
+                else:
+                    st.error("No se puede cerrar: precio no disponible.")
+
+
+# HISTORIAL
+st.divider()
+st.subheader("📜 PAPER TRADE HISTORY")
+
+if st.session_state.at12_history:
+    history_df = pd.DataFrame(st.session_state.at12_history)
+    st.dataframe(history_df, use_container_width=True)
+
+    total_trades = len(history_df)
+    winners = len(
+        history_df[history_df["Resultado USDT"] > 0]
+    )
+    win_rate = winners / total_trades * 100
+
+    h1, h2, h3 = st.columns(3)
+    h1.metric("Operaciones cerradas", total_trades)
+    h2.metric("Win Rate", f"{win_rate:.1f}%")
+    h3.metric(
+        "Beneficio realizado",
+        f"{history_df['Resultado USDT'].sum():+.2f} USDT"
+    )
+else:
+    st.info("Todavía no hay operaciones cerradas.")
+
+st.caption(
+    "AI TRADING TERMINAL 12.0 | PAPER MODE | "
+    "Sin órdenes reales ni conexión de wallets."
+)
+
 
 
