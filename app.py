@@ -1289,9 +1289,10 @@ if st.button("EJECUTAR BACKTEST", type="primary", key="run_backtest"):
                     "Si Stop Loss y Take Profit aparecen tocados en una misma "
                     "vela, se supone que se ejecuta primero el Stop Loss. "
                     "No incluye deslizamiento ni garantías de ejecución."
-                )
-                    except Exception as error:
+                                        except Exception as error:
         st.error(f"Error en Backtest AI: {error}")
+                )
+
                 
 # ============================================================
 # AI TRADING TERMINAL 7.0 - STRATEGY OPTIMIZER
