@@ -3502,5 +3502,164 @@ st.caption(
     "Scoring experimental, no probabilidad de éxito | PAPER MODE"
 )
 
+# ============================================================
+# AI TRADING TERMINAL 14.0 — AUTO PAPER TRADING
+# ============================================================
+
+st.divider()
+st.header("🤖 AI TRADING TERMINAL 14.0")
+st.subheader("AUTO PAPER TRADING ENGINE")
+
+AT14_MIN_SCORE = 80
+
+if "at14_enabled" not in st.session_state:
+    st.session_state.at14_enabled = False
+
+if "at14_log" not in st.session_state:
+    st.session_state.at14_log = []
+
+at14_col1, at14_col2 = st.columns(2)
+
+with at14_col1:
+    st.metric(
+        "Motor automático",
+        "ACTIVO" if st.session_state.at14_enabled else "PAUSADO"
+    )
+
+with at14_col2:
+    st.metric("Score mínimo", f"{AT14_MIN_SCORE}/100")
+
+st.session_state.at14_enabled = st.toggle(
+    "Activar operaciones automáticas PAPER",
+    value=st.session_state.at14_enabled,
+    key="at14_toggle"
+)
+
+# COMPROBAR ACTIVOS YA ABIERTOS
+at14_open_keys = {
+    (p["tipo"], p["key"])
+    for p in st.session_state.at12_positions
+}
+
+at14_new_trades = 0
+
+if st.session_state.at14_enabled:
+
+    # MEMECOINS
+    if not at13_meme_df.empty:
+        for _, signal_row in at13_meme_df.iterrows():
+
+            if at14_new_trades >= AT12_MAX_POSICIONES:
+                break
+
+            if signal_row["Señal"] != "ENTRAR":
+                continue
+
+            if at13_num(signal_row["Score"]) < AT14_MIN_SCORE:
+                continue
+
+            token_name = str(signal_row["Nombre"])
+
+            matching = at12_memes[
+                at12_memes["Token"].astype(str)
+                == str(signal_row["Token"])
+            ]
+
+            if matching.empty:
+                continue
+
+            market_row = matching.iloc[0]
+
+            token_address = str(market_row["Direccion"])
+            token_price = at13_num(market_row["Precio USD"])
+
+            if ("MEMECOIN", token_address) in at14_open_keys:
+                continue
+
+            if len(st.session_state.at12_positions) >= AT12_MAX_POSICIONES:
+                break
+
+            if st.session_state.at12_cash <= 0:
+                break
+
+            at12_open_trade(
+                "MEMECOIN",
+                token_name,
+                token_address,
+                token_price,
+                "LONG"
+            )
+
+            at14_open_keys.add(("MEMECOIN", token_address))
+            at14_new_trades += 1
+
+    # PERPETUOS
+    if not at13_perp_df.empty:
+        for _, signal_row in at13_perp_df.iterrows():
+
+            if at14_new_trades >= AT12_MAX_POSICIONES:
+                break
+
+            if signal_row["Señal"] != "ENTRAR":
+                continue
+
+            if at13_num(signal_row["Score"]) < AT14_MIN_SCORE:
+                continue
+
+            market_name = str(signal_row["Mercado"])
+
+            matching = at12_perps[
+                at12_perps["Mercado"].astype(str)
+                == market_name
+            ]
+
+            if matching.empty:
+                continue
+
+            market_row = matching.iloc[0]
+            market_price = at13_num(market_row["Mark Price"])
+            direction = str(signal_row["Dirección"])
+
+            if ("PERP", market_name) in at14_open_keys:
+                continue
+
+            if len(st.session_state.at12_positions) >= AT12_MAX_POSICIONES:
+                break
+
+            if st.session_state.at12_cash <= 0:
+                break
+
+            at12_open_trade(
+                "PERP",
+                market_name,
+                market_name,
+                market_price,
+                direction
+            )
+
+            at14_open_keys.add(("PERP", market_name))
+            at14_new_trades += 1
+
+    if at14_new_trades:
+        st.success(
+            f"{at14_new_trades} operación(es) PAPER abiertas automáticamente."
+        )
+    else:
+        st.info("No hay señales que cumplan todos los filtros.")
+
+else:
+    st.info("Motor automático pausado. No se abrirán nuevas operaciones.")
+
+# HISTORIAL DEL MOTOR
+st.write("### Estado del motor")
+
+st.write(f"Posiciones abiertas: {len(st.session_state.at12_positions)}")
+st.write(f"Capital disponible: {st.session_state.at12_cash:.2f} USDT")
+
+st.caption(
+    "Las órdenes son simuladas. El motor solo evalúa señales "
+    "cuando Streamlit ejecuta o actualiza la aplicación."
+)
+
 
 
