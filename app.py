@@ -19,34 +19,16 @@ h1, h2, h3 {color: #00e59b !important;}
 """, unsafe_allow_html=True)
 
 st.title("⚡ AI TRADING TERMINAL")
-st.caption("MULTI-CRYPTO MARKET | PAPER TRADING")
+st.caption("MARKET ANALYSIS | PAPER TRADING")
 st.success("SYSTEM ONLINE — SIMULATION ONLY")
 
-@st.cache_data(ttl=60)
-def get_ticker_data():
-    exchange = ccxt.kraken({"enableRateLimit": True})
-    symbols = ["BTC/USD", "ETH/USD", "SOL/USD"]
-    data = []
-
-    for symbol in symbols:
-        ticker = exchange.fetch_ticker(symbol)
-        data.append({
-            "CRYPTO": symbol,
-            "PRICE USD": ticker["last"],
-            "CHANGE 24H %": ticker.get("percentage")
-        })
-
-    return pd.DataFrame(data)
+exchange = ccxt.kraken({"enableRateLimit": True})
 
 @st.cache_data(ttl=60)
 def get_chart_data(symbol):
-    exchange = ccxt.kraken({"enableRateLimit": True})
     candles = exchange.fetch_ohlcv(
-        symbol,
-        timeframe="1h",
-        limit=100
+        symbol, timeframe="1h", limit=100
     )
-
     df = pd.DataFrame(
         candles,
         columns=["Time", "Open", "High", "Low", "Close", "Volume"]
@@ -54,32 +36,68 @@ def get_chart_data(symbol):
     df["Time"] = pd.to_datetime(df["Time"], unit="ms")
     return df
 
+def analyze_market(df):
+    df["EMA20"] = df["Close"].ewm(span=20).mean()
+
+    delta = df["Close"].diff()
+    gains = delta.clip(lower=0)
+    losses = -delta.clip(upper=0)
+
+    avg_gain = gains.rolling(14).mean()
+    avg_loss = losses.rolling(14).mean()
+
+    rs = avg_gain / avg_loss.replace(0, float("nan"))
+    df["RSI"] = 100 - (100 / (1 + rs))
+
+    price = df["Close"].iloc[-1]
+    ema = df["EMA20"].iloc[-1]
+    rsi = df["RSI"].iloc[-1]
+
+    if pd.isna(rsi):
+        signal = "ESPERAR"
+    elif price > ema and 50 < rsi < 70:
+        signal = "COMPRA"
+    elif rsi >= 70:
+        signal = "EVITAR"
+    elif rsi <= 30:
+        signal = "VIGILAR"
+    else:
+        signal = "ESPERAR"
+
+    return df, rsi, signal
+
 try:
-    market = get_ticker_data()
+    st.subheader("RADAR AI")
 
-    st.subheader("RADAR AI — MARKET SCANNER")
-    st.dataframe(
-        market,
-        use_container_width=True,
-        hide_index=True
-    )
+    symbols = ["BTC/USD", "ETH/USD", "SOL/USD"]
+    results = []
 
-    btc = market.loc[market["CRYPTO"] == "BTC/USD", "PRICE USD"].iloc[0]
+    for symbol in symbols:
+        df = get_chart_data(symbol)
+        df, rsi, signal = analyze_market(df)
 
-    a, b, c = st.columns(3)
-    a.metric("BITCOIN", f"${btc:,.2f}")
-    b.metric("VIRTUAL CAPITAL", "100.00 €")
-    c.metric("OPEN POSITIONS", "0 / 2")
+        results.append({
+            "CRYPTO": symbol,
+            "PRICE USD": round(df["Close"].iloc[-1], 4),
+            "RSI": round(rsi, 2) if pd.notna(rsi) else None,
+            "SIGNAL": signal
+        })
+
+    market = pd.DataFrame(results)
+    st.dataframe(market, use_container_width=True, hide_index=True)
 
     st.divider()
+    st.subheader("ANALYST AI")
 
-    st.subheader("MARKET CHART")
-    selected = st.selectbox(
-        "Choose cryptocurrency",
-        ["BTC/USD", "ETH/USD", "SOL/USD"]
-    )
+    selected = st.selectbox("Choose cryptocurrency", symbols)
 
     df = get_chart_data(selected)
+    df, rsi, signal = analyze_market(df)
+
+    a, b, c = st.columns(3)
+    a.metric("PRICE", f"${df['Close'].iloc[-1]:,.4f}")
+    b.metric("RSI", f"{rsi:.2f}" if pd.notna(rsi) else "N/A")
+    c.metric("SIGNAL", signal)
 
     fig = go.Figure()
     fig.add_trace(go.Candlestick(
@@ -89,6 +107,11 @@ try:
         low=df["Low"],
         close=df["Close"],
         name=selected
+    ))
+    fig.add_trace(go.Scatter(
+        x=df["Time"],
+        y=df["EMA20"],
+        name="EMA 20"
     ))
 
     fig.update_layout(
@@ -104,29 +127,19 @@ try:
     st.divider()
     st.subheader("AI AGENTS")
 
-    agents = [
-        "RADAR AI",
-        "ANALYST AI",
-        "TREND AI",
-        "SENTIMENT AI",
-        "RISK AI",
-        "EXECUTOR AI",
-        "BOSS AI"
-    ]
-
-    for agent in agents:
+    for agent in [
+        "RADAR AI", "ANALYST AI", "TREND AI",
+        "SENTIMENT AI", "RISK AI", "EXECUTOR AI", "BOSS AI"
+    ]:
         st.write("🟢", agent, "— DEMO")
 
-    st.subheader("OPEN POSITIONS")
-    st.info("No open positions.")
-
-    st.subheader("TRADE HISTORY")
-    st.info("No trades recorded.")
+    st.subheader("PAPER TRADING")
+    st.metric("VIRTUAL CAPITAL", "100.00 €")
+    st.info("No real orders. Signals are experimental.")
 
 except Exception as e:
-    st.error("Market data error")
+    st.error("Market analysis error")
     st.code(str(e))
 
 st.caption("AI TRADING TERMINAL | PAPER MODE | NO REAL ORDERS")
-
 
