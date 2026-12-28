@@ -19,10 +19,16 @@ st.set_page_config(
     layout="wide"
 )
 
-st_autorefresh(interval=60000, key="automatic_refresh")
+st_autorefresh(interval=60000, key="refresh")
 
 STATE_FILE = "paper_trading.json"
 SYMBOLS = ["BTC/USD", "ETH/USD", "SOL/USD"]
+
+INITIAL_CAPITAL = 100.0
+MAX_INVESTMENT = 25.0
+MAX_POSITIONS = 2
+STOP_LOSS = -3.0
+TAKE_PROFIT = 6.0
 
 st.markdown("""
 <style>
@@ -43,12 +49,12 @@ h1, h2, h3 {
 
 
 # ==========================================
-# PERSISTENCIA DE LA CUENTA
+# PERSISTENCIA
 # ==========================================
 
 def default_state():
     return {
-        "paper_cash": 100.0,
+        "paper_cash": INITIAL_CAPITAL,
         "positions": [],
         "history": []
     }
@@ -59,13 +65,13 @@ def load_state():
         return default_state()
 
     try:
-        with open(STATE_FILE, "r") as file:
-            data = json.load(file)
+        with open(STATE_FILE, "r") as f:
+            data = json.load(f)
 
         if not isinstance(data, dict):
             return default_state()
 
-        data.setdefault("paper_cash", 100.0)
+        data.setdefault("paper_cash", INITIAL_CAPITAL)
         data.setdefault("positions", [])
         data.setdefault("history", [])
 
@@ -76,20 +82,22 @@ def load_state():
 
 
 def save_state():
-    temp_file = STATE_FILE + ".tmp"
+    temp = STATE_FILE + ".tmp"
 
-    with open(temp_file, "w") as file:
-        json.dump(st.session_state.paper_data, file, indent=4)
+    with open(temp, "w") as f:
+        json.dump(st.session_state.paper_data, f, indent=4)
 
-    os.replace(temp_file, STATE_FILE)
+    os.replace(temp, STATE_FILE)
 
 
 if "paper_data" not in st.session_state:
     st.session_state.paper_data = load_state()
 
+data = st.session_state.paper_data
+
 
 # ==========================================
-# DATOS DE MERCADO
+# MERCADO
 # ==========================================
 
 @st.cache_data(ttl=60)
@@ -108,18 +116,13 @@ def get_market_data(symbol):
     df = pd.DataFrame(
         candles,
         columns=[
-            "timestamp",
-            "open",
-            "high",
-            "low",
-            "close",
-            "volume"
+            "timestamp", "open", "high",
+            "low", "close", "volume"
         ]
     )
 
     df["timestamp"] = pd.to_datetime(
-        df["timestamp"],
-        unit="ms"
+        df["timestamp"], unit="ms"
     )
 
     return df
@@ -136,12 +139,10 @@ def analyze_market(df):
     df = df.copy()
 
     df["EMA20"] = df["close"].ewm(
-        span=20,
-        adjust=False
+        span=20, adjust=False
     ).mean()
 
     delta = df["close"].diff()
-
     gain = delta.clip(lower=0)
     loss = -delta.clip(upper=0)
 
@@ -150,9 +151,9 @@ def analyze_market(df):
 
     rs = avg_gain / avg_loss.replace(0, np.nan)
 
-    df["RSI"] = 100 - (100 / (1 + rs))
-
-    df["RSI"] = df["RSI"].fillna(50)
+    df["RSI"] = (
+        100 - (100 / (1 + rs))
+    ).fillna(50)
 
     price = float(df["close"].iloc[-1])
     ema = float(df["EMA20"].iloc[-1])
@@ -171,7 +172,7 @@ def analyze_market(df):
 
 
 # ==========================================
-# CARGAR MERCADOS
+# RADAR
 # ==========================================
 
 market_data = {}
@@ -196,11 +197,74 @@ for symbol in SYMBOLS:
     else:
         radar_results.append({
             "Activo": symbol,
-            "Precio": None,
-            "RSI": None,
+            "Precio": "N/D",
+            "RSI": "N/D",
             "Tendencia": "SIN DATOS",
             "Señal": "ESPERAR"
         })
+
+
+# ==========================================
+# CIERRES AUTOMATICOS
+# ==========================================
+
+remaining_positions = []
+closed_positions = []
+
+for position in data["positions"]:
+
+    symbol = position["symbol"]
+
+    if symbol not in market_data:
+        remaining_positions.append(position)
+        continue
+
+    current_price = float(
+        market_data[symbol]["close"].iloc[-1]
+    )
+
+    entry = float(position["entry"])
+    amount = float(position["amount"])
+    quantity = float(position["quantity"])
+
+    current_value = quantity * current_price
+    pnl_percent = (
+        (current_price / entry) - 1
+    ) * 100
+
+    reason = None
+
+    if pnl_percent <= STOP_LOSS:
+        reason = "STOP LOSS"
+
+    elif pnl_percent >= TAKE_PROFIT:
+        reason = "TAKE PROFIT"
+
+    if reason:
+
+        pnl = current_value - amount
+
+        data["paper_cash"] += current_value
+
+        closed_positions.append({
+            "symbol": symbol,
+            "entry": entry,
+            "exit": current_price,
+            "amount": amount,
+            "pnl": pnl,
+            "pnl_percent": pnl_percent,
+            "reason": reason,
+            "date": datetime.now().isoformat()
+        })
+
+    else:
+        remaining_positions.append(position)
+
+data["positions"] = remaining_positions
+
+if closed_positions:
+    data["history"].extend(closed_positions)
+    save_state()
 
 
 # ==========================================
@@ -210,49 +274,52 @@ for symbol in SYMBOLS:
 st.title("📈 AI TRADING TERMINAL")
 
 st.caption(
-    "AUTOMATED MARKET ANALYSIS | PAPER TRADING ONLY"
+    "VERSION 4.0 | AUTOMATED PAPER TRADING"
 )
 
-data = st.session_state.paper_data
+if closed_positions:
+    for trade in closed_positions:
+        st.success(
+            f"{trade['symbol']} cerrado por "
+            f"{trade['reason']} | "
+            f"{trade['pnl']:+.2f} USDT"
+        )
+
+
+# ==========================================
+# CAPITAL
+# ==========================================
 
 cash = float(data["paper_cash"])
 positions = data["positions"]
 history = data["history"]
 
-
-# ==========================================
-# CAPITAL Y RESULTADOS
-# ==========================================
-
-total_invested = sum(
-    float(p["amount"]) for p in positions
-)
-
-unrealized_pnl = 0.0
 positions_value = 0.0
+unrealized_pnl = 0.0
 
 for position in positions:
+
     symbol = position["symbol"]
+    amount = float(position["amount"])
 
     if symbol in market_data:
+
         current_price = float(
             market_data[symbol]["close"].iloc[-1]
         )
 
-        quantity = float(position["quantity"])
-        entry = float(position["entry"])
+        value = (
+            float(position["quantity"]) * current_price
+        )
 
-        current_value = quantity * current_price
-
-        positions_value += current_value
-        unrealized_pnl += current_value - float(position["amount"])
+        positions_value += value
+        unrealized_pnl += value - amount
 
     else:
-        positions_value += float(position["amount"])
-
+        positions_value += amount
 
 equity = cash + positions_value
-total_pnl = equity - 100.0
+total_pnl = equity - INITIAL_CAPITAL
 
 c1, c2, c3, c4 = st.columns(4)
 
@@ -283,11 +350,7 @@ st.dataframe(
 st.divider()
 st.subheader("🧠 ANALYST AI")
 
-selected = st.selectbox(
-    "Seleccionar activo",
-    SYMBOLS
-)
-
+selected = st.selectbox("Seleccionar activo", SYMBOLS)
 selected_df = market_data.get(selected)
 
 if selected_df is not None:
@@ -297,11 +360,10 @@ if selected_df is not None:
     price = float(analyzed["close"].iloc[-1])
     ema = float(analyzed["EMA20"].iloc[-1])
 
-    a1, a2, a3 = st.columns(3)
-
-    a1.metric("PRECIO ACTUAL", f"{price:.6f}")
-    a2.metric("RSI", f"{rsi:.2f}")
-    a3.metric("SEÑAL", signal)
+    a, b, c = st.columns(3)
+    a.metric("PRECIO", f"{price:.6f}")
+    b.metric("RSI", f"{rsi:.2f}")
+    c.metric("SEÑAL", signal)
 
     fig = go.Figure()
 
@@ -317,8 +379,7 @@ if selected_df is not None:
     fig.add_trace(go.Scatter(
         x=analyzed["timestamp"],
         y=analyzed["EMA20"],
-        name="EMA20",
-        line=dict(width=2)
+        name="EMA20"
     ))
 
     fig.update_layout(
@@ -333,9 +394,7 @@ else:
     signal = "SIN DATOS"
     trend = "SIN DATOS"
     price = None
-    rsi = None
-
-    st.warning("No hay datos disponibles para este activo.")
+    st.warning("No hay datos para este activo.")
 
 
 # ==========================================
@@ -345,12 +404,8 @@ else:
 st.divider()
 st.subheader("📊 TREND AI")
 
-if selected_df is not None:
-    st.write(f"Activo: **{selected}**")
-    st.write(f"Tendencia: **{trend}**")
-    st.write(f"Precio frente a EMA20: **{'Por encima' if price > ema else 'Por debajo'}**")
-else:
-    st.info("Esperando datos de mercado.")
+st.write(f"Activo: {selected}")
+st.write(f"Tendencia: {trend}")
 
 
 # ==========================================
@@ -361,8 +416,8 @@ st.divider()
 st.subheader("🌐 SENTIMENT AI")
 
 st.info(
-    "Módulo preparado. Actualmente no está conectado "
-    "a una fuente externa de sentimiento."
+    "Pendiente de conectar a una fuente externa "
+    "de sentimiento."
 )
 
 
@@ -373,46 +428,24 @@ st.info(
 st.divider()
 st.subheader("🛡️ RISK AI")
 
-risk_capital = st.number_input(
-    "Capital de referencia (USDT)",
-    min_value=1.0,
-    value=100.0
-)
-
-risk_percent = st.slider(
-    "Riesgo por operación (%)",
-    min_value=0.5,
-    max_value=5.0,
-    value=1.0
-)
-
-stop_percent = st.slider(
-    "Stop Loss (%)",
-    min_value=1.0,
-    max_value=10.0,
-    value=3.0
-)
-
-risk_amount = risk_capital * risk_percent / 100
-position_size = risk_amount / (stop_percent / 100)
-
-st.write(f"Riesgo estimado: **{risk_amount:.2f} USDT**")
-st.write(f"Tamaño teórico de posición: **{position_size:.2f} USDT**")
+st.write(f"Stop Loss: **{STOP_LOSS}%**")
+st.write(f"Take Profit: **+{TAKE_PROFIT}%**")
+st.write(f"Riesgo máximo configurado: **2 posiciones**")
 
 
 # ==========================================
-# EXECUTOR AI — PAPER TRADING
+# EXECUTOR AI
 # ==========================================
 
 st.divider()
 st.subheader("🤖 EXECUTOR AI — PAPER MODE")
 
-st.write(f"Efectivo disponible: **{cash:.2f} USDT**")
+st.write(f"Efectivo: **{cash:.2f} USDT**")
 
 investment = st.number_input(
     "Inversión simulada (USDT)",
     min_value=1.0,
-    max_value=25.0,
+    max_value=MAX_INVESTMENT,
     value=25.0,
     step=1.0
 )
@@ -422,31 +455,31 @@ if st.button("🟢 BUY — SIMULATION ONLY"):
     if selected_df is None:
         st.error("No hay precio disponible.")
 
-    elif len(positions) >= 2:
-        st.error("Máximo de 2 posiciones abiertas.")
+    elif len(positions) >= MAX_POSITIONS:
+        st.error("Máximo de posiciones alcanzado.")
 
     elif investment > cash:
-        st.error("No tienes suficiente efectivo virtual.")
+        st.error("Efectivo insuficiente.")
 
     else:
-        entry_price = float(
+
+        entry = float(
             selected_df["close"].iloc[-1]
         )
 
-        new_position = {
+        data["positions"].append({
             "symbol": selected,
-            "entry": entry_price,
+            "entry": entry,
             "amount": float(investment),
-            "quantity": float(investment) / entry_price,
+            "quantity": float(investment) / entry,
             "date": datetime.now().isoformat()
-        }
+        })
 
-        data["positions"].append(new_position)
         data["paper_cash"] -= float(investment)
 
         save_state()
 
-        st.success("Compra simulada guardada correctamente.")
+        st.success("Compra simulada guardada.")
         st.rerun()
 
 
@@ -464,7 +497,6 @@ if positions:
         symbol = position["symbol"]
         entry = float(position["entry"])
         amount = float(position["amount"])
-        quantity = float(position["quantity"])
 
         if symbol in market_data:
 
@@ -472,34 +504,42 @@ if positions:
                 market_data[symbol]["close"].iloc[-1]
             )
 
-            current_value = quantity * current_price
-            pnl = current_value - amount
+            value = (
+                float(position["quantity"]) * current_price
+            )
+
+            pnl = value - amount
+
+            pnl_percent = (
+                current_price / entry - 1
+            ) * 100
 
         else:
             current_price = entry
-            current_value = amount
+            value = amount
             pnl = 0.0
+            pnl_percent = 0.0
 
-        col1, col2, col3, col4 = st.columns(4)
+        a, b, c, d = st.columns(4)
 
-        col1.write(f"**{symbol}**")
-        col2.write(f"Entrada: {entry:.8f}")
-        col3.write(f"Actual: {current_price:.8f}")
+        a.write(f"**{symbol}**")
+        b.write(f"Entrada: {entry:.8f}")
+        c.write(f"Actual: {current_price:.8f}")
 
-        col4.metric(
+        d.metric(
             "P/L",
             f"{pnl:+.4f} USDT",
-            delta=f"{(pnl / amount * 100):+.2f}%"
+            delta=f"{pnl_percent:+.2f}%"
         )
 
-        st.write(f"Valor actual: {current_value:.4f} USDT")
+        st.caption(
+            f"Stop: {STOP_LOSS}% | "
+            f"Take Profit: +{TAKE_PROFIT}%"
+        )
 
-        if st.button(
-            f"🔴 SELL — CLOSE {symbol}",
-            key=f"sell_{i}"
-        ):
+        if st.button("🔴 SELL — CLOSE", key=f"sell_{i}"):
 
-            data["paper_cash"] += current_value
+            data["paper_cash"] += value
 
             history.append({
                 "symbol": symbol,
@@ -507,6 +547,8 @@ if positions:
                 "exit": current_price,
                 "amount": amount,
                 "pnl": pnl,
+                "pnl_percent": pnl_percent,
+                "reason": "CIERRE MANUAL",
                 "date": datetime.now().isoformat()
             })
 
@@ -520,22 +562,18 @@ else:
 
 
 # ==========================================
-# TRADE HISTORY
+# HISTORIAL
 # ==========================================
 
 st.divider()
 st.subheader("📜 TRADE HISTORY")
 
 if history:
-
-    history_df = pd.DataFrame(history)
-
     st.dataframe(
-        history_df,
+        pd.DataFrame(history),
         use_container_width=True,
         hide_index=True
     )
-
 else:
     st.info("Todavía no hay operaciones cerradas.")
 
@@ -547,21 +585,22 @@ else:
 st.divider()
 st.subheader("👑 BOSS AI")
 
-st.write(f"Activo analizado: **{selected}**")
-st.write(f"Señal actual: **{signal}**")
+st.write(f"Activo: **{selected}**")
+st.write(f"Señal: **{signal}**")
 st.write(f"Tendencia: **{trend}**")
 st.write(f"Patrimonio virtual: **{equity:.2f} USDT**")
 
 if signal == "COMPRA":
-    st.success("El análisis técnico detecta condiciones favorables.")
+    st.success("Condiciones técnicas favorables.")
 elif signal == "EVITAR":
-    st.warning("El análisis técnico detecta condiciones desfavorables.")
+    st.warning("Condiciones técnicas desfavorables.")
 else:
-    st.info("El sistema recomienda esperar.")
+    st.info("Esperar confirmación.")
 
 st.caption(
-    "AI TRADING TERMINAL 3.0 | PAPER MODE | NO REAL ORDERS"
+    "AI TRADING TERMINAL 4.0 | PAPER MODE | NO REAL ORDERS"
 )
+
 
 
 
