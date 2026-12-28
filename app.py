@@ -3661,5 +3661,238 @@ st.caption(
     "cuando Streamlit ejecuta o actualiza la aplicación."
 )
 
+# ============================================================
+# AI TRADING TERMINAL 15.0 — PERFORMANCE AI
+# ============================================================
+
+import pandas as pd
+import streamlit as st
+
+st.divider()
+st.header("📈 AI TRADING TERMINAL 15.0")
+st.subheader("PERFORMANCE AI — SYSTEM ANALYTICS")
+
+# DATOS
+at15_history = pd.DataFrame(st.session_state.at12_history)
+at15_positions = st.session_state.at12_positions
+
+at15_initial = 100.0
+at15_cash = float(st.session_state.at12_cash)
+
+at15_invested = sum(
+    float(p["inversion"]) for p in at15_positions
+)
+
+at15_unrealized = 0.0
+
+for position in at15_positions:
+    current = at12_current_price(
+        position, at12_memes, at12_perps
+    )
+
+    entry = float(position["entrada"])
+
+    if current > 0 and entry > 0:
+        direction = 1 if position["direccion"] == "LONG" else -1
+
+        change = (
+            (current - entry) / entry
+        ) * 100 * direction
+
+        at15_unrealized += (
+            float(position["inversion"]) * change / 100
+        )
+
+at15_realized = 0.0
+
+if not at15_history.empty:
+    at15_realized = float(
+        at15_history["Resultado USDT"].sum()
+    )
+
+at15_total = (
+    at15_cash +
+    at15_invested +
+    at15_unrealized
+)
+
+at15_return = (
+    (at15_total / at15_initial) - 1
+) * 100
+
+# METRICAS PRINCIPALES
+st.write("### 🏦 Capital y rendimiento")
+
+c1, c2, c3 = st.columns(3)
+
+c1.metric("Capital inicial", "100.00 USDT")
+c2.metric("Valor actual", f"{at15_total:.2f} USDT")
+c3.metric("Rentabilidad total", f"{at15_return:+.2f}%")
+
+c4, c5, c6 = st.columns(3)
+
+c4.metric("Cash disponible", f"{at15_cash:.2f} USDT")
+c5.metric("PNL realizado", f"{at15_realized:+.2f} USDT")
+c6.metric("PNL abierto", f"{at15_unrealized:+.2f} USDT")
+
+# ESTADISTICAS
+st.divider()
+st.write("### 🎯 Estadísticas de trading")
+
+if not at15_history.empty:
+
+    total_trades = len(at15_history)
+
+    winners = at15_history[
+        at15_history["Resultado USDT"] > 0
+    ]
+
+    losers = at15_history[
+        at15_history["Resultado USDT"] < 0
+    ]
+
+    win_rate = len(winners) / total_trades * 100
+
+    avg_win = (
+        winners["Resultado USDT"].mean()
+        if not winners.empty else 0
+    )
+
+    avg_loss = (
+        losers["Resultado USDT"].mean()
+        if not losers.empty else 0
+    )
+
+    gross_profit = winners["Resultado USDT"].sum()
+    gross_loss = abs(losers["Resultado USDT"].sum())
+
+    profit_factor = (
+        gross_profit / gross_loss
+        if gross_loss > 0 else None
+    )
+
+    # DRAWDOWN SOBRE OPERACIONES CERRADAS
+    equity = [at15_initial]
+
+    for result in at15_history["Resultado USDT"]:
+        equity.append(equity[-1] + float(result))
+
+    peak = equity[0]
+    max_drawdown = 0.0
+
+    for value in equity:
+        peak = max(peak, value)
+
+        if peak > 0:
+            drawdown = (peak - value) / peak * 100
+            max_drawdown = max(max_drawdown, drawdown)
+
+    a, b, c = st.columns(3)
+
+    a.metric("Operaciones cerradas", total_trades)
+    b.metric("Win Rate", f"{win_rate:.1f}%")
+    c.metric("Drawdown máximo", f"{max_drawdown:.2f}%")
+
+    d, e, f = st.columns(3)
+
+    d.metric("Operaciones ganadoras", len(winners))
+    e.metric("Operaciones perdedoras", len(losers))
+    f.metric(
+        "Profit Factor",
+        f"{profit_factor:.2f}" if profit_factor is not None else "N/D"
+    )
+
+    st.write(f"Ganancia media: {avg_win:+.4f} USDT")
+    st.write(f"Pérdida media: {avg_loss:+.4f} USDT")
+
+else:
+    st.info("Aún no hay operaciones cerradas para calcular estadísticas.")
+
+# ANALISIS POR MERCADO
+st.divider()
+st.write("### 🔍 Rendimiento por mercado")
+
+if not at15_history.empty:
+
+    market_stats = at15_history.groupby("Tipo").agg(
+        Operaciones=("Resultado USDT", "count"),
+        Beneficio=("Resultado USDT", "sum"),
+        Resultado_medio=("Resultado USDT", "mean")
+    ).reset_index()
+
+    st.dataframe(
+        market_stats,
+        use_container_width=True,
+        hide_index=True
+    )
+
+else:
+    st.info("Todavía no hay resultados por mercado.")
+
+# POSICIONES ABIERTAS
+st.divider()
+st.write("### 📂 Posiciones abiertas")
+
+if at15_positions:
+
+    open_rows = []
+
+    for position in at15_positions:
+
+        current = at12_current_price(
+            position, at12_memes, at12_perps
+        )
+
+        entry = float(position["entrada"])
+
+        if current > 0 and entry > 0:
+            direction = 1 if position["direccion"] == "LONG" else -1
+
+            change = (
+                (current - entry) / entry
+            ) * 100 * direction
+
+            pnl = float(position["inversion"]) * change / 100
+        else:
+            change = 0
+            pnl = 0
+
+        open_rows.append({
+            "Activo": position["activo"],
+            "Tipo": position["tipo"],
+            "Dirección": position["direccion"],
+            "Entrada": entry,
+            "Precio actual": current,
+            "Resultado %": round(change, 2),
+            "PNL USDT": round(pnl, 4)
+        })
+
+    st.dataframe(
+        pd.DataFrame(open_rows),
+        use_container_width=True,
+        hide_index=True
+    )
+
+else:
+    st.info("No hay posiciones abiertas.")
+
+# HISTORIAL
+st.divider()
+st.write("### 📜 Historial completo")
+
+if not at15_history.empty:
+    st.dataframe(
+        at15_history.sort_index(ascending=False),
+        use_container_width=True,
+        hide_index=True
+    )
+else:
+    st.info("No hay operaciones cerradas todavía.")
+
+st.caption(
+    "15.0 PERFORMANCE AI | PAPER MODE | "
+    "Estadísticas basadas en operaciones simuladas."
+)
+
 
 
