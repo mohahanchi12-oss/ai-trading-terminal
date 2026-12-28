@@ -2004,4 +2004,303 @@ if st.button(
                 f"Error general en Multi-Coin AI: {error}"
             )
 
+# ============================================================
+# AI TRADING TERMINAL 9.0
+# MEMECOIN + PERPETUAL RADAR
+# READ ONLY / PAPER MODE
+# ============================================================
+
+import requests
+
+
+@st.cache_data(ttl=60)
+def at9_get_memecoins():
+    base = "https://api.dexscreener.com"
+
+    profiles = requests.get(
+        base + "/token-profiles/latest/v1",
+        timeout=15
+    )
+    profiles.raise_for_status()
+
+    boosts = requests.get(
+        base + "/token-boosts/latest/v1",
+        timeout=15
+    )
+    boosts.raise_for_status()
+
+    candidates = {}
+
+    for item in profiles.json() + boosts.json():
+        if item.get("chainId") == "solana":
+            address = item.get("tokenAddress")
+            if address:
+                candidates[address] = item
+
+    addresses = list(candidates.keys())[:30]
+
+    if not addresses:
+        return pd.DataFrame()
+
+    response = requests.get(
+        base + "/tokens/v1/solana/" + ",".join(addresses),
+        timeout=20
+    )
+    response.raise_for_status()
+
+    pairs = response.json()
+
+    rows = []
+
+    for pair in pairs:
+        dex = str(pair.get("dexId", "")).lower()
+
+        # Solo mercados relacionados con Pump.fun
+        if "pump" not in dex:
+            continue
+
+        liquidity = (pair.get("liquidity") or {}).get("usd") or 0
+        volume = (pair.get("volume") or {}).get("h24") or 0
+        changes = pair.get("priceChange") or {}
+        txns = pair.get("txns") or {}
+        tx24 = txns.get("h24") or {}
+
+        buys = tx24.get("buys", 0) or 0
+        sells = tx24.get("sells", 0) or 0
+
+        token = pair.get("baseToken") or {}
+
+        rows.append({
+            "Token": token.get("symbol", "UNKNOWN"),
+            "Nombre": token.get("name", "Unknown"),
+            "Direccion": token.get("address", ""),
+            "DEX": pair.get("dexId", ""),
+            "Precio USD": float(pair.get("priceUsd") or 0),
+            "Liquidez USD": float(liquidity),
+            "Volumen 24h": float(volume),
+            "Cambio 1h %": float(changes.get("h1") or 0),
+            "Cambio 6h %": float(changes.get("h6") or 0),
+            "Compras 24h": buys,
+            "Ventas 24h": sells,
+            "Edad": pair.get("pairCreatedAt")
+        })
+
+    return pd.DataFrame(rows)
+
+
+@st.cache_data(ttl=30)
+def at9_get_perps():
+    response = requests.post(
+        "https://api.hyperliquid.xyz/info",
+        json={"type": "metaAndAssetCtxs"},
+        timeout=20
+    )
+    response.raise_for_status()
+
+    result = response.json()
+
+    universe = result[0].get("universe", [])
+    contexts = result[1]
+
+    rows = []
+
+    for market, ctx in zip(universe, contexts):
+        mark = float(ctx.get("markPx") or 0)
+        funding = float(ctx.get("funding") or 0)
+        oi = float(ctx.get("openInterest") or 0)
+        volume = float(ctx.get("dayNtlVlm") or 0)
+        previous = float(ctx.get("prevDayPx") or 0)
+
+        change = (
+            (mark / previous - 1) * 100
+            if previous > 0 else 0
+        )
+
+        rows.append({
+            "Mercado": market.get("name", ""),
+            "Mark Price": mark,
+            "Cambio 24h %": change,
+            "Funding %": funding * 100,
+            "Open Interest": oi,
+            "Volumen 24h": volume
+        })
+
+    return pd.DataFrame(rows)
+
+
+# ============================================================
+# INTERFACE 9.0
+# ============================================================
+
+st.divider()
+st.header("AI TRADING TERMINAL 9.0")
+st.subheader("GLOBAL CRYPTO RADAR")
+
+st.warning(
+    "SOLO LECTURA Y PAPER MODE. No conecta carteras, "
+    "no firma transacciones y no ejecuta órdenes."
+)
+
+radar1, radar2 = st.tabs([
+    "MEMECOINS — PUMP.FUN",
+    "PERPETUALS — HYPERLIQUID"
+])
+
+with radar1:
+    st.subheader("PUMP.FUN MEMECOIN RADAR")
+
+    st.caption(
+        "Tokens Solana con pares detectados en Pump.fun / PumpSwap "
+        "a través de DEX Screener."
+    )
+
+    if st.button("ACTUALIZAR MEMECOINS", key="at9_meme_refresh"):
+        at9_get_memecoins.clear()
+
+    try:
+        meme_df = at9_get_memecoins()
+
+        if meme_df.empty:
+            st.info(
+                "No se encontraron pares de Pump.fun en esta consulta. "
+                "Puede que los tokens nuevos todavía no tengan un par "
+                "indexado en DEX Screener."
+            )
+        else:
+            minimum_liquidity = st.number_input(
+                "Liquidez mínima USD",
+                min_value=0,
+                value=5000,
+                step=1000,
+                key="at9_min_liquidity"
+            )
+
+            filtered = meme_df[
+                meme_df["Liquidez USD"] >= minimum_liquidity
+            ].copy()
+
+            filtered["Actividad"] = (
+                filtered["Compras 24h"] +
+                filtered["Ventas 24h"]
+            )
+
+            filtered = filtered.sort_values(
+                "Volumen 24h",
+                ascending=False
+            )
+
+            a, b, c = st.columns(3)
+
+            a.metric("Pares encontrados", len(meme_df))
+            b.metric("Filtrados", len(filtered))
+            c.metric(
+                "Volumen total",
+                f'${filtered["Volumen 24h"].sum():,.0f}'
+            )
+
+            st.dataframe(
+                filtered.drop(columns=["Direccion", "Edad"]),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.subheader("TOKEN DETAILS")
+
+            selected = st.selectbox(
+                "Selecciona un token",
+                filtered.index.tolist(),
+                format_func=lambda x: (
+                    str(filtered.loc[x, "Token"]) +
+                    " — " +
+                    str(filtered.loc[x, "Nombre"])
+                ),
+                key="at9_selected_meme"
+            )
+
+            token = filtered.loc[selected]
+
+            st.write("**Direccion del token:**")
+            st.code(str(token["Direccion"]))
+
+            st.write(
+                f'Liquidez: ${token["Liquidez USD"]:,.2f}'
+            )
+
+            st.write(
+                f'Volumen 24h: ${token["Volumen 24h"]:,.2f}'
+            )
+
+            st.write(
+                f'Compras / ventas: '
+                f'{token["Compras 24h"]} / {token["Ventas 24h"]}'
+            )
+
+    except Exception as error:
+        st.error(f"Error en Memecoin Radar: {error}")
+
+
+with radar2:
+    st.subheader("PERPETUAL MARKETS RADAR")
+
+    st.caption(
+        "Datos publicos de mercados perpetuos de Hyperliquid."
+    )
+
+    if st.button("ACTUALIZAR PERPS", key="at9_perps_refresh"):
+        at9_get_perps.clear()
+
+    try:
+        perps_df = at9_get_perps()
+
+        if not perps_df.empty:
+
+            search_perp = st.text_input(
+                "Buscar mercado",
+                placeholder="Ejemplo: DOGE, PEPE, BTC",
+                key="at9_perp_search"
+            )
+
+            if search_perp:
+                perps_df = perps_df[
+                    perps_df["Mercado"].str.contains(
+                        search_perp,
+                        case=False,
+                        na=False
+                    )
+                ]
+
+            perps_df = perps_df.sort_values(
+                "Volumen 24h",
+                ascending=False
+            )
+
+            st.metric(
+                "Mercados disponibles",
+                len(perps_df)
+            )
+
+            st.dataframe(
+                perps_df,
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.caption(
+                "El funding positivo normalmente implica pagos "
+                "de largos a cortos; el negativo, de cortos a largos. "
+                "Open Interest se expresa en unidades del activo."
+            )
+
+        else:
+            st.info("No hay mercados disponibles.")
+
+    except Exception as error:
+        st.error(f"Error en Perpetual Radar: {error}")
+
+
+st.divider()
+st.caption(
+    "AI TRADING TERMINAL 9.0 | MARKET DATA ONLY | PAPER MODE"
+)
+
 
