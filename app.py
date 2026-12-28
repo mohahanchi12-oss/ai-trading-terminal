@@ -1290,6 +1290,446 @@ if st.button("EJECUTAR BACKTEST", type="primary", key="run_backtest"):
                     "vela, se supone que se ejecuta primero el Stop Loss. "
                     "No incluye deslizamiento ni garantías de ejecución."
                 )
+                
+# ============================================================
+# AI TRADING TERMINAL 7.0 - STRATEGY OPTIMIZER
+# BTC / HISTORICAL PAPER TESTING ONLY
+# ============================================================
+
+def bt7_simulate(df, start_idx, end_idx, params):
+    initial_capital = 100.0
+    cash = initial_capital
+    position = None
+
+    investment = 25.0
+    fee = 0.001
+    stop_loss = 0.03
+    take_profit = 0.06
+
+    trades = []
+    equity_points = []
+
+    for i in range(max(start_idx, 55), end_idx):
+        row = df.iloc[i]
+        previous = df.iloc[i - 1]
+
+        open_price = float(row["open"])
+        high_price = float(row["high"])
+        low_price = float(row["low"])
+        close_price = float(row["close"])
+
+        # Gestion de posicion abierta
+        if position is not None:
+            sl_price = position["entry"] * (1 - stop_loss)
+            tp_price = position["entry"] * (1 + take_profit)
+
+            exit_price = None
+            reason = None
+
+            # Supuesto conservador si se tocan ambos niveles
+            if low_price <= sl_price:
+                exit_price = sl_price
+                reason = "STOP LOSS"
+            elif high_price >= tp_price:
+                exit_price = tp_price
+                reason = "TAKE PROFIT"
+
+            if exit_price is not None:
+                gross = position["qty"] * exit_price
+                cash += gross * (1 - fee)
+
+                profit = cash - position["cash_before"]
+
+                trades.append({
+                    "Resultado USDT": profit,
+                    "Motivo": reason
+                })
+
+                position = None
+
+        # Señal calculada con la vela anterior
+        if position is None:
+            trend_ok = (
+                previous["ema20"] > previous["ema50"]
+                if params["trend"] else True
+            )
+
+            rsi_ok = (
+                previous["rsi"] >= 45
+                and previous["rsi"] <= params["rsi_max"]
+            )
+
+            volume_ok = (
+                previous["volume_ratio"] >= params["volume"]
+            )
+
+            momentum_ok = (
+                bool(previous["momentum"])
+                if params["momentum"] else True
+            )
+
+            if trend_ok and rsi_ok and volume_ok and momentum_ok:
+                if cash >= investment * (1 + fee):
+                    entry_price = open_price
+                    qty = investment / entry_price
+
+                    cash_before = cash
+                    cash -= investment * (1 + fee)
+
+                    position = {
+                        "entry": entry_price,
+                        "qty": qty,
+                        "cash_before": cash_before
+                    }
+
+        # Valor de la cuenta
+        if position is not None:
+            equity = cash + position["qty"] * close_price
+        else:
+            equity = cash
+
+        equity_points.append(equity)
+
+    # Cerrar al final del periodo
+    if position is not None:
+        final_price = float(df.iloc[end_idx - 1]["close"])
+        gross = position["qty"] * final_price
+        cash += gross * (1 - fee)
+
+        profit = cash - position["cash_before"]
+
+        trades.append({
+            "Resultado USDT": profit,
+            "Motivo": "FIN DE PERIODO"
+        })
+
+        if equity_points:
+            equity_points[-1] = cash
+
+    total_return = (cash / initial_capital - 1) * 100
+
+    winners = [
+        t for t in trades if t["Resultado USDT"] > 0
+    ]
+
+    win_rate = (
+        len(winners) / len(trades) * 100
+        if trades else 0
+    )
+
+    if equity_points:
+        values = pd.Series(equity_points)
+        peaks = values.cummax()
+        drawdowns = (values / peaks - 1) * 100
+        max_drawdown = abs(float(drawdowns.min()))
+    else:
+        max_drawdown = 0
+
+    # Penalizar resultados con muy pocas operaciones
+    ranking_score = total_return - (max_drawdown * 0.5)
+
+    if len(trades) < 3:
+        ranking_score -= 5
+
+    return {
+        "return": total_return,
+        "trades": len(trades),
+        "win_rate": win_rate,
+        "drawdown": max_drawdown,
+        "ranking_score": ranking_score,
+        "final_capital": cash
+    }
+
+
+def bt7_prepare_data(df):
+    df = df.copy()
+
+    df["ema20"] = df["close"].ewm(
+        span=20, adjust=False
+    ).mean()
+
+    df["ema50"] = df["close"].ewm(
+        span=50, adjust=False
+    ).mean()
+
+    delta = df["close"].diff()
+    gains = delta.clip(lower=0)
+    losses = -delta.clip(upper=0)
+
+    avg_gain = gains.ewm(
+        alpha=1/14, adjust=False, min_periods=14
+    ).mean()
+
+    avg_loss = losses.ewm(
+        alpha=1/14, adjust=False, min_periods=14
+    ).mean()
+
+    rs = avg_gain / avg_loss.replace(0, np.nan)
+
+    df["rsi"] = (100 - (100 / (1 + rs))).fillna(50)
+
+    df["momentum"] = (
+        df["close"] > df["close"].shift(3)
+    )
+
+    volume_avg = df["volume"].shift(1).rolling(20).mean()
+
+    df["volume_ratio"] = (
+        df["volume"] / volume_avg.replace(0, np.nan)
+    ).fillna(0)
+
+    return df
+
+
+def bt7_optimizer(df):
+    from itertools import product
+
+    df = bt7_prepare_data(df)
+
+    split = int(len(df) * 0.70)
+
+    if split <= 60 or len(df) - split < 30:
+        raise ValueError(
+            "No hay suficientes velas para separar entrenamiento y validacion."
+        )
+
+    combinations = []
+
+    # 2 x 3 x 3 x 2 = 36 estrategias
+    for trend, rsi_max, volume, momentum in product(
+        [True, False],
+        [60, 65, 70],
+        [1.0, 1.2, 1.5],
+        [True, False]
+    ):
+        params = {
+            "trend": trend,
+            "rsi_max": rsi_max,
+            "volume": volume,
+            "momentum": momentum
+        }
+
+        train = bt7_simulate(
+            df, 55, split, params
+        )
+
+        combinations.append({
+            "params": params,
+            "train": train
+        })
+
+    # Elegir la mejor SOLO con entrenamiento
+    combinations.sort(
+        key=lambda x: x["train"]["ranking_score"],
+        reverse=True
+    )
+
+    best = combinations[0]
+
+    # Evaluacion independiente: 30% final
+    validation = bt7_simulate(
+        df, split, len(df), best["params"]
+    )
+
+    # Comparar con comprar y mantener durante validacion
+    first_price = float(df.iloc[split]["open"])
+    last_price = float(df.iloc[-1]["close"])
+
+    bh_qty = (100 * (1 - 0.001)) / first_price
+    bh_final = bh_qty * last_price * (1 - 0.001)
+    bh_return = (bh_final / 100 - 1) * 100
+
+    return {
+        "best": best,
+        "validation": validation,
+        "buy_hold": bh_return,
+        "combinations": combinations,
+        "split": split,
+        "data": df
+    }
+
+
+# ============================================================
+# OPTIMIZER AI - INTERFACE
+# ============================================================
+
+st.divider()
+st.header("AI TRADING TERMINAL 7.0")
+st.subheader("STRATEGY OPTIMIZER")
+st.caption("36 estrategias · Entrenamiento 70% · Validacion 30%")
+
+st.warning(
+    "Solo simulacion historica. Optimizar una estrategia no garantiza "
+    "que funcione en el futuro. No se realizan compras reales."
+)
+
+bt7_days = st.selectbox(
+    "Periodo de datos BTC",
+    [14, 30],
+    index=1,
+    key="bt7_days"
+)
+
+st.write(
+    "El optimizador probará filtros de tendencia, RSI, volumen y momentum."
+)
+
+if st.button(
+    "INICIAR OPTIMIZACION AI",
+    type="primary",
+    key="bt7_start"
+):
+    try:
+        with st.spinner("Probando 36 estrategias sobre BTC..."):
+
+            bt7_raw = bt_get_history("BTC/USD", 720)
+
+            # Excluir la ultima vela posiblemente incompleta
+            bt7_raw = bt7_raw.iloc[:-1].copy()
+
+            cutoff = (
+                bt7_raw["timestamp"].max()
+                - pd.Timedelta(days=bt7_days)
+            )
+
+            bt7_raw = bt7_raw[
+                bt7_raw["timestamp"] >= cutoff
+            ].copy()
+
+            if len(bt7_raw) < 100:
+                st.error("No hay suficientes datos para optimizar.")
+            else:
+                result7 = bt7_optimizer(bt7_raw)
+
+                best7 = result7["best"]
+                valid7 = result7["validation"]
+                params7 = best7["params"]
+
+                st.success("OPTIMIZACION COMPLETADA")
+
+                st.subheader("MEJOR ESTRATEGIA EN ENTRENAMIENTO")
+
+                c1, c2, c3 = st.columns(3)
+
+                c1.metric(
+                    "Rentabilidad",
+                    f'{best7["train"]["return"]:+.2f}%'
+                )
+
+                c2.metric(
+                    "Operaciones",
+                    best7["train"]["trades"]
+                )
+
+                c3.metric(
+                    "Drawdown",
+                    f'{best7["train"]["drawdown"]:.2f}%'
+                )
+
+                st.write("**Configuracion encontrada:**")
+                st.write(
+                    f'- Filtro de tendencia: {"ON" if params7["trend"] else "OFF"}'
+                )
+                st.write(f'- RSI maximo: {params7["rsi_max"]}')
+                st.write(f'- Volumen minimo: {params7["volume"]}x')
+                st.write(
+                    f'- Confirmacion momentum: {"ON" if params7["momentum"] else "OFF"}'
+                )
+
+                st.divider()
+                st.subheader("VALIDACION — DATOS NO UTILIZADOS")
+
+                v1, v2, v3, v4 = st.columns(4)
+
+                v1.metric(
+                    "Rentabilidad",
+                    f'{valid7["return"]:+.2f}%'
+                )
+
+                v2.metric(
+                    "Capital final",
+                    f'{valid7["final_capital"]:.2f} USDT'
+                )
+
+                v3.metric(
+                    "Win rate",
+                    f'{valid7["win_rate"]:.1f}%'
+                )
+
+                v4.metric(
+                    "Drawdown",
+                    f'{valid7["drawdown"]:.2f}%'
+                )
+
+                st.write(
+                    f'Operaciones de validacion: {valid7["trades"]}'
+                )
+
+                st.write(
+                    f'Buy & Hold en validacion: {result7["buy_hold"]:+.2f}%'
+                )
+
+                st.divider()
+                st.subheader("RANKING DE ESTRATEGIAS")
+
+                ranking_rows = []
+
+                for number, item in enumerate(
+                    result7["combinations"][:10], start=1
+                ):
+                    p = item["params"]
+                    t = item["train"]
+
+                    ranking_rows.append({
+                        "Puesto": number,
+                        "Tendencia": "ON" if p["trend"] else "OFF",
+                        "RSI max": p["rsi_max"],
+                        "Volumen": p["volume"],
+                        "Momentum": "ON" if p["momentum"] else "OFF",
+                        "Rentabilidad": round(t["return"], 2),
+                        "Operaciones": t["trades"],
+                        "Drawdown": round(t["drawdown"], 2)
+                    })
+
+                st.dataframe(
+                    pd.DataFrame(ranking_rows),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                st.divider()
+                st.subheader("BOSS AI — DIAGNOSTICO")
+
+                if valid7["trades"] < 3:
+                    st.warning(
+                        "Muy pocas operaciones en validacion. "
+                        "No hay evidencia suficiente para valorar la estrategia."
+                    )
+                elif valid7["return"] > 0 and valid7["return"] > result7["buy_hold"]:
+                    st.success(
+                        "La estrategia obtuvo un resultado positivo y superó "
+                        "a Buy & Hold en este periodo de validacion."
+                    )
+                elif valid7["return"] > 0:
+                    st.info(
+                        "La estrategia fue positiva, pero no superó a Buy & Hold."
+                    )
+                else:
+                    st.error(
+                        "La estrategia perdió dinero en validacion. "
+                        "No debe considerarse lista."
+                    )
+
+                st.caption(
+                    "La estrategia se selecciona usando solo el 70% inicial. "
+                    "El 30% final se reserva para evaluarla. Los resultados "
+                    "no predicen el futuro. Se simulan comisiones del 0,1% "
+                    "por entrada y salida, sin deslizamiento."
+                )
+
+    except Exception as error7:
+        st.error(f"Error en Optimizer AI: {error7}")
+
 
     except Exception as bt_error:
         st.error(f"Error en el backtest: {bt_error}")
