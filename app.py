@@ -134,6 +134,46 @@ try:
         st.write("🟢", agent, "— DEMO")
 
     st.subheader("PAPER TRADING")
+    
+    st.divider()
+    st.subheader("🛡️ RISK AI — RISK MANAGEMENT")
+
+    capital = 100.00
+    risk_percent = 1.0
+    stop_percent = 3.0
+    target_percent = 6.0
+    max_positions = 2
+
+    risk_euros = capital * risk_percent / 100
+
+    risk_a, risk_b, risk_c = st.columns(3)
+    risk_a.metric("MAX RISK / TRADE", f"{risk_euros:.2f} €")
+    risk_b.metric("STOP LOSS", f"-{stop_percent:.1f}%")
+    risk_c.metric("TAKE PROFIT", f"+{target_percent:.1f}%")
+
+    st.write("**Position size calculator**")
+
+    entry_price = st.number_input(
+        "Simulated entry price (€)",
+        min_value=0.01,
+        value=100.00,
+        step=1.0
+    )
+
+    stop_price = entry_price * (1 - stop_percent / 100)
+    target_price = entry_price * (1 + target_percent / 100)
+
+    position_size = risk_euros / (stop_percent / 100)
+
+    st.write(f"Simulated position size: {position_size:.2f} €")
+    st.write(f"Stop Loss price: {stop_price:.4f} €")
+    st.write(f"Take Profit price: {target_price:.4f} €")
+
+    st.info(
+        "RISK AI is calculating hypothetical risk. "
+        "No orders are being placed."
+    )
+
     st.metric("VIRTUAL CAPITAL", "100.00 €")
     st.info("No real orders. Signals are experimental.")
 
