@@ -2303,35 +2303,88 @@ st.caption(
     "AI TRADING TERMINAL 9.0 | MARKET DATA ONLY | PAPER MODE"
 )
 
-
 # ============================================================
-# AI TRADING TERMINAL 10.0 — AI SCORING ENGINE
+# AI TRADING TERMINAL 10.0 — AI SCORING ENGINE FIXED
 # SOLO LECTURA / PAPER MODE
 # ============================================================
 
 import pandas as pd
 import streamlit as st
+import re
 
-def at10_num(row, names, default=0):
-    """Obtiene un valor numérico aunque cambie el nombre de la columna."""
-    for name in names:
-        if name in row.index:
+
+# ---------- LECTOR DE DATOS ROBUSTO ----------
+
+def at10_normalize(text):
+    return re.sub(r"[^a-z0-9]", "", str(text).lower())
+
+
+def at10_get_value(row, aliases):
+    normalized = {
+        at10_normalize(k): v
+        for k, v in row.items()
+    }
+
+    for alias in aliases:
+        key = at10_normalize(alias)
+
+        if key in normalized:
+            value = normalized[key]
+
+            # Algunos datos pueden venir como diccionarios
+            if isinstance(value, dict):
+                for subkey in ["usd", "value", "price"]:
+                    if subkey in value:
+                        value = value[subkey]
+                        break
+
             try:
-                value = pd.to_numeric(row[name], errors="coerce")
-                if pd.notna(value):
-                    return float(value)
+                number = pd.to_numeric(value, errors="coerce")
+                if pd.notna(number):
+                    return float(number), True
             except Exception:
                 pass
-    return default
 
+    return 0.0, False
+
+
+# ---------- SCORING MEMECOINS ----------
 
 def at10_memecoin_score(row):
-    liquidity = at10_num(row, ["liquidity", "liquidity_usd"])
-    volume = at10_num(row, ["volume24h", "volume_24h", "volume"])
-    h1 = at10_num(row, ["change_h1", "priceChange_h1", "h1"])
-    h6 = at10_num(row, ["change_h6", "priceChange_h6", "h6"])
-    buys = at10_num(row, ["buys24h", "buys_24h", "buys"])
-    sells = at10_num(row, ["sells24h", "sells_24h", "sells"])
+
+    liquidity, has_liquidity = at10_get_value(
+        row, ["liquidity", "liquidity_usd", "liquidityUsd"]
+    )
+
+    volume, has_volume = at10_get_value(
+        row, ["volume24h", "volume_24h", "volumeUsd24h", "volume"]
+    )
+
+    h1, has_h1 = at10_get_value(
+        row, ["change_h1", "priceChange_h1", "h1", "priceChange1h"]
+    )
+
+    h6, has_h6 = at10_get_value(
+        row, ["change_h6", "priceChange_h6", "h6", "priceChange6h"]
+    )
+
+    buys, has_buys = at10_get_value(
+        row, ["buys24h", "buys_24h", "buys", "txnsBuys24h"]
+    )
+
+    sells, has_sells = at10_get_value(
+        row, ["sells24h", "sells_24h", "sells", "txnsSells24h"]
+    )
+
+    # No inventar datos si la API no los ha entregado
+    if not has_liquidity or not has_volume:
+        missing = []
+        if not has_liquidity:
+            missing.append("liquidez")
+        if not has_volume:
+            missing.append("volumen")
+
+        return None, "DATOS INCOMPLETOS", "Faltan: " + ", ".join(missing)
 
     score = 0
     reasons = []
@@ -2350,10 +2403,11 @@ def at10_memecoin_score(row):
         score += 7
         reasons.append("Liquidez reducida")
     else:
-        reasons.append("Liquidez muy baja")
+        reasons.append("Liquidez inferior a 20.000 USD")
 
     # Volumen relativo a liquidez
     ratio = volume / liquidity if liquidity > 0 else 0
+
     if ratio >= 3:
         score += 20
         reasons.append("Volumen muy elevado")
@@ -2367,32 +2421,35 @@ def at10_memecoin_score(row):
         score += 5
 
     # Momentum
-    if h1 > 0:
+    if has_h1 and h1 > 0:
         score += 10
-        reasons.append("Momentum positivo a 1h")
-    if h6 > 0:
+        reasons.append("Momentum positivo 1h")
+
+    if has_h6 and h6 > 0:
         score += 15
-        reasons.append("Momentum positivo a 6h")
+        reasons.append("Momentum positivo 6h")
 
-    # Actividad compradora
-    total = buys + sells
-    buy_ratio = buys / total if total > 0 else 0
+    # Compras y ventas
+    if has_buys and has_sells:
+        total = buys + sells
 
-    if total > 0:
-        if buy_ratio >= 0.65:
-            score += 20
-            reasons.append("Presión compradora fuerte")
-        elif buy_ratio >= 0.55:
-            score += 15
-            reasons.append("Más compras que ventas")
-        elif buy_ratio >= 0.50:
-            score += 10
-            reasons.append("Actividad equilibrada")
-        else:
-            score += 3
-            reasons.append("Presión vendedora")
+        if total > 0:
+            buy_ratio = buys / total
 
-    score = min(100, max(0, score))
+            if buy_ratio >= 0.65:
+                score += 20
+                reasons.append("Presión compradora fuerte")
+            elif buy_ratio >= 0.55:
+                score += 15
+                reasons.append("Más compras que ventas")
+            elif buy_ratio >= 0.50:
+                score += 10
+                reasons.append("Actividad equilibrada")
+            else:
+                score += 3
+                reasons.append("Presión vendedora")
+
+    score = min(100, score)
 
     if liquidity < 20000:
         signal = "EVITAR"
@@ -2408,16 +2465,33 @@ def at10_memecoin_score(row):
     return score, signal, ", ".join(reasons)
 
 
+# ---------- SCORING PERPETUOS ----------
+
 def at10_perp_score(row):
-    change = at10_num(row, ["change_24h", "change24h", "price_change_24h"])
-    volume = at10_num(row, ["volume_24h", "volume24h", "dayNtlVlm"])
-    funding = at10_num(row, ["funding", "funding_rate"])
-    oi = at10_num(row, ["open_interest", "openInterest", "oi"])
+
+    change, has_change = at10_get_value(
+        row, ["change_24h", "change24h", "price_change_24h"]
+    )
+
+    volume, has_volume = at10_get_value(
+        row, ["volume_24h", "volume24h", "dayNtlVlm"]
+    )
+
+    funding, has_funding = at10_get_value(
+        row, ["funding", "funding_rate"]
+    )
+
+    oi, has_oi = at10_get_value(
+        row, ["open_interest", "openInterest", "oi"]
+    )
+
+    if not has_change or not has_volume:
+        return None, "DATOS INCOMPLETOS", "Faltan datos de cambio o volumen"
 
     score = 0
     reasons = []
 
-    # Tendencia de 24 horas
+    # Tendencia
     if change >= 5:
         score += 25
         reasons.append("Tendencia alcista fuerte")
@@ -2444,27 +2518,27 @@ def at10_perp_score(row):
         score += 5
 
     # Open interest
-    if oi > 0:
+    if has_oi and oi > 0:
         score += 15
         reasons.append("Open interest presente")
 
-    # Funding: penaliza valores extremos
-    if abs(funding) <= 0.0001:
-        score += 20
-        reasons.append("Funding equilibrado")
-    elif abs(funding) <= 0.0005:
-        score += 12
-        reasons.append("Funding moderado")
-    else:
-        score += 3
-        reasons.append("Funding elevado")
+    # Funding
+    if has_funding:
+        if abs(funding) <= 0.0001:
+            score += 20
+            reasons.append("Funding equilibrado")
+        elif abs(funding) <= 0.0005:
+            score += 12
+            reasons.append("Funding moderado")
+        else:
+            score += 3
+            reasons.append("Funding elevado")
 
-    # Evitar puntuaciones altas en mercados sin volumen
     if volume < 1000000:
         score = min(score, 44)
         reasons.append("Volumen insuficiente")
 
-    score = min(100, max(0, score))
+    score = min(100, score)
 
     if score >= 80:
         signal = "OPORTUNIDAD FUERTE"
@@ -2478,45 +2552,76 @@ def at10_perp_score(row):
     return score, signal, ", ".join(reasons)
 
 
-# ------------------ INTERFAZ 10.0 ------------------
+# ============================================================
+# INTERFAZ 10.0
+# ============================================================
 
 st.divider()
 st.header("🧠 AI SCORING ENGINE 10.0")
-st.caption("Motor experimental de puntuación de mercados · PAPER MODE")
+st.caption("Motor experimental de análisis · PAPER MODE")
 
 score_tab1, score_tab2 = st.tabs([
     "🚀 MEMECOIN SCORING",
     "📊 PERPETUAL SCORING"
 ])
 
+
+# ---------- MEMECOINS ----------
+
 with score_tab1:
+
     st.subheader("Ranking de memecoins")
 
-    if st.button("🔄 Analizar memecoins", key="at10_meme_refresh"):
-        at9_get_memecoins.clear()
+    if st.button("🔄 Actualizar análisis de memecoins",
+                 key="at10_meme_refresh"):
+
+        try:
+            at9_get_memecoins.clear()
+        except Exception:
+            pass
 
     try:
         score_memes = at9_get_memecoins()
 
-        if score_memes is not None and not score_memes.empty:
+        if isinstance(score_memes, pd.DataFrame) and not score_memes.empty:
+
             results = []
 
             for _, row in score_memes.iterrows():
+
                 score, signal, reasons = at10_memecoin_score(row)
 
+                liquidity, _ = at10_get_value(
+                    row, ["liquidity", "liquidity_usd", "liquidityUsd"]
+                )
+
+                volume, _ = at10_get_value(
+                    row, ["volume24h", "volume_24h", "volumeUsd24h", "volume"]
+                )
+
+                token = row.get(
+                    "token",
+                    row.get("symbol", row.get("name", "Desconocido"))
+                )
+
                 results.append({
-                    "Token": row.get("token", "Desconocido"),
-                    "Puntuación": score,
+                    "Token": token,
+                    "Puntuación": score if score is not None else "N/D",
                     "Señal": signal,
-                    "Liquidez USD": at10_num(row, ["liquidity", "liquidity_usd"]),
-                    "Volumen 24h": at10_num(row, ["volume24h", "volume_24h", "volume"]),
+                    "Liquidez USD": liquidity,
+                    "Volumen 24h": volume,
                     "Motivos": reasons
                 })
 
             meme_ranking = pd.DataFrame(results)
-            meme_ranking = meme_ranking.sort_values(
-                "Puntuación", ascending=False
+
+            meme_ranking["_orden"] = pd.to_numeric(
+                meme_ranking["Puntuación"], errors="coerce"
             )
+
+            meme_ranking = meme_ranking.sort_values(
+                "_orden", ascending=False, na_position="last"
+            ).drop(columns=["_orden"])
 
             st.dataframe(
                 meme_ranking,
@@ -2524,50 +2629,90 @@ with score_tab1:
                 hide_index=True
             )
 
-            st.metric(
-                "Memecoins analizadas",
-                len(meme_ranking)
+            st.metric("Memecoins analizadas", len(meme_ranking))
+
+            incomplete = sum(
+                meme_ranking["Señal"] == "DATOS INCOMPLETOS"
             )
+
+            st.caption(
+                f"Registros con datos incompletos: {incomplete}"
+            )
+
+            with st.expander("🔍 Diagnóstico de datos recibidos"):
+
+                st.write("Columnas recibidas:")
+                st.write(score_memes.columns.tolist())
+
+                st.write("Primeros registros originales:")
+                st.dataframe(
+                    score_memes.head(5),
+                    use_container_width=True
+                )
+
         else:
-            st.info("No hay memecoins disponibles para analizar.")
+            st.warning("No hay datos de memecoins disponibles.")
 
     except Exception as e:
         st.error(f"Error analizando memecoins: {e}")
 
 
+# ---------- PERPETUOS ----------
+
 with score_tab2:
+
     st.subheader("Ranking de perpetuos")
 
-    if st.button("🔄 Analizar perpetuos", key="at10_perp_refresh"):
-        at9_get_perps.clear()
+    if st.button("🔄 Actualizar análisis de perpetuos",
+                 key="at10_perp_refresh"):
+
+        try:
+            at9_get_perps.clear()
+        except Exception:
+            pass
 
     try:
         score_perps = at9_get_perps()
 
-        if score_perps is not None and not score_perps.empty:
+        if isinstance(score_perps, pd.DataFrame) and not score_perps.empty:
+
             results = []
 
             for _, row in score_perps.iterrows():
+
                 score, signal, reasons = at10_perp_score(row)
+
+                change, _ = at10_get_value(
+                    row, ["change_24h", "change24h", "price_change_24h"]
+                )
+
+                funding, _ = at10_get_value(
+                    row, ["funding", "funding_rate"]
+                )
+
+                volume, _ = at10_get_value(
+                    row, ["volume_24h", "volume24h", "dayNtlVlm"]
+                )
 
                 results.append({
                     "Mercado": row.get("market", "Desconocido"),
-                    "Puntuación": score,
+                    "Puntuación": score if score is not None else "N/D",
                     "Señal": signal,
-                    "Cambio 24h %": at10_num(
-                        row, ["change_24h", "change24h", "price_change_24h"]
-                    ),
-                    "Funding": at10_num(row, ["funding", "funding_rate"]),
-                    "Volumen 24h": at10_num(
-                        row, ["volume_24h", "volume24h", "dayNtlVlm"]
-                    ),
+                    "Cambio 24h %": change,
+                    "Funding": funding,
+                    "Volumen 24h": volume,
                     "Motivos": reasons
                 })
 
             perp_ranking = pd.DataFrame(results)
-            perp_ranking = perp_ranking.sort_values(
-                "Puntuación", ascending=False
+
+            perp_ranking["_orden"] = pd.to_numeric(
+                perp_ranking["Puntuación"], errors="coerce"
             )
+
+            perp_ranking = perp_ranking.sort_values(
+                "_orden", ascending=False, na_position="last"
+            ).drop(columns=["_orden"])
 
             st.dataframe(
                 perp_ranking,
@@ -2575,20 +2720,29 @@ with score_tab2:
                 hide_index=True
             )
 
-            st.metric(
-                "Perpetuos analizados",
-                len(perp_ranking)
-            )
+            st.metric("Perpetuos analizados", len(perp_ranking))
+
+            with st.expander("🔍 Diagnóstico de datos recibidos"):
+
+                st.write("Columnas recibidas:")
+                st.write(score_perps.columns.tolist())
+
+                st.write("Primeros registros originales:")
+                st.dataframe(
+                    score_perps.head(5),
+                    use_container_width=True
+                )
+
         else:
-            st.info("No hay perpetuos disponibles para analizar.")
+            st.warning("No hay datos de perpetuos disponibles.")
 
     except Exception as e:
         st.error(f"Error analizando perpetuos: {e}")
 
 
 st.caption(
-    "AI TRADING TERMINAL 10.0 · Puntuaciones experimentales. "
-    "No son predicciones ni garantías de rentabilidad. "
-    "Sin órdenes reales ni conexión de wallet."
+    "AI TRADING TERMINAL 10.0 · PAPER MODE · "
+    "Puntuaciones experimentales, sin órdenes reales."
 )
+
 
