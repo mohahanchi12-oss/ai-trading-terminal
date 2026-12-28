@@ -1295,7 +1295,7 @@ if st.button("EJECUTAR BACKTEST", type="primary", key="run_backtest"):
 # AI TRADING TERMINAL 7.0 - STRATEGY OPTIMIZER
 # BTC / HISTORICAL PAPER TESTING ONLY
 # ============================================================
-
+def bt7_simulate(df, start_idx, end_idx, params):
 def bt7_simulate(df, start_idx, end_idx, params):
     initial_capital = 100.0
     cash = initial_capital
