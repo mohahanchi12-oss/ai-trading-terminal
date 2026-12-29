@@ -6207,35 +6207,100 @@ st.caption(
 )
 
 # ============================================================
-# AI TRADING TERMINAL 21.0
-# AI STRATEGY LAB
-# SOLANA MEMECOINS + PERPETUALS
-# PAPER MODE ONLY
+# AI TRADING TERMINAL 21.1
+# SCALPING STRATEGY LAB
+# SOLANA MEMECOINS + HYPERLIQUID PERPS
+# 1 MINUTE | PAPER MODE ONLY
 # ============================================================
 
 import streamlit as st
 import pandas as pd
 import requests
 import time
+import numpy as np
 
 
 # ------------------------------------------------------------
-# CONFIG
+# CONFIGURATION
 # ------------------------------------------------------------
 
-AT21_INITIAL_CAPITAL = 100
-AT21_TRADE_SIZE = 25
-AT21_MIN_CANDLES = 220
+AT21_INITIAL_CAPITAL = 100.0
+AT21_TRADE_SIZE = 25.0
 
 AT21_GECKO = "https://api.geckoterminal.com/api/v2"
 AT21_HYPERLIQUID = "https://api.hyperliquid.xyz/info"
 
+AT21_MEME_LIMIT = 3
+AT21_PERP_LIMIT = 3
+
+AT21_STRATEGIES = [
+    "EMA MOMENTUM",
+    "BREAKOUT",
+    "RSI REVERSAL"
+]
+
+AT21_COSTS = {
+    "MEMECOIN": {
+        "fee": 0.001,
+        "slippage": 0.0015,
+        "stop": 0.008,
+        "take": 0.016
+    },
+    "PERP": {
+        "fee": 0.0005,
+        "slippage": 0.0005,
+        "stop": 0.0035,
+        "take": 0.007
+    }
+}
+
 
 # ------------------------------------------------------------
-# GECKOTERMINAL — MEMECOIN POOL DISCOVERY
+# COMMON DATA CLEANING
 # ------------------------------------------------------------
 
-@st.cache_data(ttl=300)
+def at21_clean_candles(df):
+
+    if df is None or df.empty:
+        return pd.DataFrame()
+
+    df = df.copy()
+
+    required = ["o", "h", "l", "c", "v"]
+
+    for col in required:
+
+        if col not in df.columns:
+            return pd.DataFrame()
+
+        df[col] = pd.to_numeric(
+            df[col],
+            errors="coerce"
+        )
+
+    df = df.dropna(
+        subset=required
+    )
+
+    df = df[
+        (df["o"] > 0) &
+        (df["h"] > 0) &
+        (df["l"] > 0) &
+        (df["c"] > 0)
+    ]
+
+    df = df.sort_values("t") if "t" in df.columns else df
+
+    df = df.reset_index(drop=True)
+
+    return df
+
+
+# ------------------------------------------------------------
+# SOLANA MEMECOIN DATA — 1 MINUTE
+# ------------------------------------------------------------
+
+@st.cache_data(ttl=120)
 def at21_get_meme_candles(token_address):
 
     try:
@@ -6257,12 +6322,15 @@ def at21_get_meme_candles(token_address):
 
         response.raise_for_status()
 
-        pools = response.json().get("data", [])
+        pools = response.json().get(
+            "data",
+            []
+        )
 
         if not pools:
             return pd.DataFrame()
 
-        # Elegir el pool con mayor liquidez
+        # Select pool with highest reported liquidity
         best_pool = max(
             pools,
             key=lambda p: float(
@@ -6279,18 +6347,17 @@ def at21_get_meme_candles(token_address):
         if not pool_address:
             return pd.DataFrame()
 
-        time.sleep(1)
+        time.sleep(1.2)
 
-        # Velas de 4 horas, hasta 1000 registros
         candle_url = (
             f"{AT21_GECKO}/networks/solana/"
-            f"pools/{pool_address}/ohlcv/hour"
+            f"pools/{pool_address}/ohlcv/minute"
         )
 
         candle_response = requests.get(
             candle_url,
             params={
-                "aggregate": 4,
+                "aggregate": 1,
                 "limit": 1000,
                 "currency": "usd"
             },
@@ -6315,106 +6382,26 @@ def at21_get_meme_candles(token_address):
             columns=["t", "o", "h", "l", "c", "v"]
         )
 
-        for col in ["t", "o", "h", "l", "c", "v"]:
-            df[col] = pd.to_numeric(
-                df[col],
-                errors="coerce"
-            )
-
-        df = df.dropna(
-            subset=["o", "h", "l", "c", "v"]
-        )
-
-        df = df.sort_values("t")
-        df = df.drop_duplicates("t")
-
-        return df.reset_index(drop=True)
+        return at21_clean_candles(df)
 
     except Exception:
         return pd.DataFrame()
 
 
 # ------------------------------------------------------------
-# MEMECOIN BACKTEST
+# HYPERLIQUID PERPETUAL MARKETS
 # ------------------------------------------------------------
 
-def at21_test_memecoin(token_name, token_address):
-
-    df = at21_get_meme_candles(
-        token_address
-    )
-
-    if df is None or len(df) < AT21_MIN_CANDLES:
-        return []
-
-    try:
-
-        prepared = at18_prepare_data(df)
-
-        if len(prepared) <= 200:
-            return []
-
-        results = []
-
-        benchmark = at19_buy_hold(
-            prepared,
-            200,
-            len(prepared)
-        )
-
-        for strategy in AT18_STRATEGIES:
-
-            result = at18_backtest(
-                prepared,
-                strategy,
-                200,
-                len(prepared)
-            )
-
-            results.append({
-
-                "Mercado": "MEMECOIN",
-                "Activo": str(token_name),
-                "Temporalidad": "4H",
-                "Estrategia": str(strategy),
-
-                "Rentabilidad %": result["return"],
-
-                "Buy & Hold %": benchmark["return"],
-
-                "Diferencia benchmark": (
-                    result["return"] -
-                    benchmark["return"]
-                ),
-
-                "Operaciones": result["trades"],
-
-                "Win Rate %": result["win_rate"],
-
-                "Drawdown %": result["drawdown"],
-
-                "Profit Factor": result["profit_factor"]
-
-            })
-
-        return results
-
-    except Exception:
-        return []
-
-
-# ------------------------------------------------------------
-# HYPERLIQUID — TOP PERPETUAL MARKETS
-# ------------------------------------------------------------
-
-@st.cache_data(ttl=300)
+@st.cache_data(ttl=120)
 def at21_get_perp_markets():
 
     try:
 
         response = requests.post(
             AT21_HYPERLIQUID,
-            json={"type": "metaAndAssetCtxs"},
+            json={
+                "type": "metaAndAssetCtxs"
+            },
             timeout=20
         )
 
@@ -6441,6 +6428,9 @@ def at21_get_perp_markets():
                 context.get("dayNtlVlm", 0) or 0
             )
 
+            if volume <= 0:
+                continue
+
             markets.append({
                 "symbol": symbol,
                 "volume": volume
@@ -6451,75 +6441,465 @@ def at21_get_perp_markets():
             reverse=True
         )
 
-        return markets[:3]
+        return markets[:AT21_PERP_LIMIT]
 
     except Exception:
         return []
 
 
 # ------------------------------------------------------------
-# PERPS BACKTEST
+# HYPERLIQUID 1 MINUTE CANDLES
 # ------------------------------------------------------------
 
-def at21_test_perp(coin):
+@st.cache_data(ttl=60)
+def at21_get_perp_candles(coin):
 
     try:
 
-        history = at19_get_history(
-            coin,
-            180
+        end_time = int(
+            time.time() * 1000
         )
 
-        if history is None or history.empty:
-            return []
-
-        # Convertir 1H a 4H
-        history_4h = at19_make_4h(
-            history
+        # Latest 5000 one-minute candles
+        start_time = (
+            end_time - 5000 * 60 * 1000
         )
 
-        if len(history_4h) < AT21_MIN_CANDLES:
-            return []
-
-        prepared = at18_prepare_data(
-            history_4h
+        response = requests.post(
+            AT21_HYPERLIQUID,
+            json={
+                "type": "candleSnapshot",
+                "req": {
+                    "coin": coin,
+                    "interval": "1m",
+                    "startTime": start_time,
+                    "endTime": end_time
+                }
+            },
+            timeout=30
         )
 
-        if len(prepared) <= 200:
-            return []
+        response.raise_for_status()
 
-        benchmark = at19_buy_hold(
-            prepared,
-            200,
-            len(prepared)
+        candles = response.json()
+
+        if not candles:
+            return pd.DataFrame()
+
+        df = pd.DataFrame(candles)
+
+        df = df.rename(
+            columns={
+                "t": "t",
+                "o": "o",
+                "h": "h",
+                "l": "l",
+                "c": "c",
+                "v": "v"
+            }
         )
 
-        results = []
+        return at21_clean_candles(df)
 
-        for strategy in AT18_STRATEGIES:
+    except Exception:
+        return pd.DataFrame()
 
-            result = at18_backtest(
-                prepared,
+
+# ------------------------------------------------------------
+# INDICATORS
+# ------------------------------------------------------------
+
+def at21_indicators(df):
+
+    df = df.copy()
+
+    df["EMA9"] = (
+        df["c"].ewm(
+            span=9,
+            adjust=False
+        ).mean()
+    )
+
+    df["EMA21"] = (
+        df["c"].ewm(
+            span=21,
+            adjust=False
+        ).mean()
+    )
+
+    delta = df["c"].diff()
+
+    gain = delta.clip(lower=0)
+    loss = -delta.clip(upper=0)
+
+    avg_gain = gain.ewm(
+        alpha=1/14,
+        adjust=False,
+        min_periods=14
+    ).mean()
+
+    avg_loss = loss.ewm(
+        alpha=1/14,
+        adjust=False,
+        min_periods=14
+    ).mean()
+
+    rs = avg_gain / avg_loss.replace(
+        0,
+        np.nan
+    )
+
+    df["RSI"] = (
+        100 - (100 / (1 + rs))
+    )
+
+    df["HIGH15"] = (
+        df["h"].shift(1)
+        .rolling(15)
+        .max()
+    )
+
+    df["LOW15"] = (
+        df["l"].shift(1)
+        .rolling(15)
+        .min()
+    )
+
+    df["VOL20"] = (
+        df["v"].shift(1)
+        .rolling(20)
+        .mean()
+    )
+
+    return df
+
+
+# ------------------------------------------------------------
+# STRATEGY SIGNALS
+# ------------------------------------------------------------
+
+def at21_signal(row, strategy, market):
+
+    if pd.isna(row["RSI"]):
+        return 0
+
+    if strategy == "EMA MOMENTUM":
+
+        if (
+            row["EMA9"] > row["EMA21"]
+            and row["c"] > row["EMA9"]
+            and row["RSI"] > 50
+            and row["RSI"] < 75
+        ):
+            return 1
+
+        if (
+            market == "PERP"
+            and row["EMA9"] < row["EMA21"]
+            and row["c"] < row["EMA9"]
+            and row["RSI"] < 50
+            and row["RSI"] > 25
+        ):
+            return -1
+
+    elif strategy == "BREAKOUT":
+
+        if (
+            pd.notna(row["HIGH15"])
+            and row["c"] > row["HIGH15"]
+        ):
+            return 1
+
+        if (
+            market == "PERP"
+            and pd.notna(row["LOW15"])
+            and row["c"] < row["LOW15"]
+        ):
+            return -1
+
+    elif strategy == "RSI REVERSAL":
+
+        if row["RSI"] < 30:
+            return 1
+
+        if (
+            market == "PERP"
+            and row["RSI"] > 70
+        ):
+            return -1
+
+    return 0
+
+
+# ------------------------------------------------------------
+# 1 MINUTE BACKTEST ENGINE
+# ------------------------------------------------------------
+
+def at21_backtest(df, strategy, market):
+
+    df = at21_indicators(df)
+
+    config = AT21_COSTS[market]
+
+    fee = config["fee"]
+    slippage = config["slippage"]
+
+    stop = config["stop"]
+    take = config["take"]
+
+    cash = AT21_INITIAL_CAPITAL
+
+    position = None
+
+    trades = []
+    equity_values = []
+
+    for i in range(50, len(df)):
+
+        row = df.iloc[i]
+        previous = df.iloc[i - 1]
+
+        signal = at21_signal(
+            previous,
+            strategy,
+            market
+        )
+
+        open_price = float(row["o"])
+        high = float(row["h"])
+        low = float(row["l"])
+        close = float(row["c"])
+
+        # ----------------------------------------------------
+        # CHECK OPEN POSITION
+        # ----------------------------------------------------
+
+        if position is not None:
+
+            side = position["side"]
+            entry = position["entry"]
+
+            exit_price = None
+            reason = None
+
+            if side == 1:
+
+                stop_price = entry * (1 - stop)
+                take_price = entry * (1 + take)
+
+                # Conservative: stop first if both touched
+                if low <= stop_price:
+
+                    exit_price = stop_price
+                    reason = "STOP LOSS"
+
+                elif high >= take_price:
+
+                    exit_price = take_price
+                    reason = "TAKE PROFIT"
+
+                elif signal == -1:
+
+                    exit_price = open_price
+                    reason = "OPPOSITE SIGNAL"
+
+            else:
+
+                stop_price = entry * (1 + stop)
+                take_price = entry * (1 - take)
+
+                if high >= stop_price:
+
+                    exit_price = stop_price
+                    reason = "STOP LOSS"
+
+                elif low <= take_price:
+
+                    exit_price = take_price
+                    reason = "TAKE PROFIT"
+
+                elif signal == 1:
+
+                    exit_price = open_price
+                    reason = "OPPOSITE SIGNAL"
+
+            if exit_price is not None:
+
+                if side == 1:
+                    gross_return = (
+                        exit_price / entry
+                    ) - 1
+
+                else:
+                    gross_return = (
+                        entry / exit_price
+                    ) - 1
+
+                total_cost = 2 * (
+                    fee + slippage
+                )
+
+                pnl = AT21_TRADE_SIZE * (
+                    gross_return - total_cost
+                )
+
+                cash += pnl
+
+                trades.append({
+
+                    "PNL": pnl,
+                    "Reason": reason,
+                    "Side": "LONG" if side == 1 else "SHORT"
+
+                })
+
+                position = None
+
+        # ----------------------------------------------------
+        # OPEN NEW POSITION
+        # ----------------------------------------------------
+
+        if position is None and signal != 0:
+
+            if market == "MEMECOIN" and signal == -1:
+                signal = 0
+
+            if signal != 0:
+
+                position = {
+                    "side": signal,
+                    "entry": open_price
+                }
+
+        equity_values.append(cash)
+
+    # --------------------------------------------------------
+    # CLOSE FINAL POSITION
+    # --------------------------------------------------------
+
+    if position is not None:
+
+        final_price = float(
+            df.iloc[-1]["c"]
+        )
+
+        entry = position["entry"]
+        side = position["side"]
+
+        if side == 1:
+            gross_return = (
+                final_price / entry
+            ) - 1
+        else:
+            gross_return = (
+                entry / final_price
+            ) - 1
+
+        total_cost = 2 * (
+            fee + slippage
+        )
+
+        pnl = AT21_TRADE_SIZE * (
+            gross_return - total_cost
+        )
+
+        cash += pnl
+
+        trades.append({
+            "PNL": pnl,
+            "Reason": "END OF DATA",
+            "Side": "LONG" if side == 1 else "SHORT"
+        })
+
+        position = None
+
+    # --------------------------------------------------------
+    # METRICS
+    # --------------------------------------------------------
+
+    trade_df = pd.DataFrame(trades)
+
+    if trade_df.empty:
+
+        return {
+            "return": 0.0,
+            "trades": 0,
+            "win_rate": 0.0,
+            "drawdown": 0.0,
+            "profit_factor": 0.0
+        }
+
+    pnls = trade_df["PNL"]
+
+    wins = pnls[pnls > 0]
+    losses = pnls[pnls < 0]
+
+    win_rate = (
+        len(wins) / len(pnls)
+    ) * 100
+
+    profit_factor = (
+        wins.sum() / abs(losses.sum())
+        if len(losses) > 0
+        else 99.0 if len(wins) > 0 else 0.0
+    )
+
+    equity = pd.Series(
+        [AT21_INITIAL_CAPITAL] + equity_values
+    )
+
+    peak = equity.cummax()
+
+    drawdown = (
+        (equity - peak) / peak
+    ).min() * 100
+
+    return {
+
+        "return": (
+            (cash / AT21_INITIAL_CAPITAL) - 1
+        ) * 100,
+
+        "trades": len(trade_df),
+
+        "win_rate": win_rate,
+
+        "drawdown": abs(drawdown),
+
+        "profit_factor": profit_factor
+
+    }
+
+
+# ------------------------------------------------------------
+# RUN ONE ASSET
+# ------------------------------------------------------------
+
+def at21_test_asset(name, df, market):
+
+    results = []
+
+    if df is None or len(df) < 100:
+        return results
+
+    for strategy in AT21_STRATEGIES:
+
+        try:
+
+            result = at21_backtest(
+                df.copy(),
                 strategy,
-                200,
-                len(prepared)
+                market
             )
 
             results.append({
 
-                "Mercado": "PERP",
-                "Activo": coin,
-                "Temporalidad": "4H",
-                "Estrategia": str(strategy),
+                "Mercado": market,
+                "Activo": str(name),
+                "Temporalidad": "1M",
+                "Estrategia": strategy,
 
                 "Rentabilidad %": result["return"],
-
-                "Buy & Hold %": benchmark["return"],
-
-                "Diferencia benchmark": (
-                    result["return"] -
-                    benchmark["return"]
-                ),
 
                 "Operaciones": result["trades"],
 
@@ -6531,27 +6911,28 @@ def at21_test_perp(coin):
 
             })
 
-        return results
+        except Exception:
+            continue
 
-    except Exception:
-        return []
+    return results
 
 
 # ------------------------------------------------------------
-# USER INTERFACE
+# DASHBOARD
 # ------------------------------------------------------------
 
 st.divider()
 
-st.header("🧠 AI TRADING TERMINAL 21.0")
+st.header("🧠 AI TRADING TERMINAL 21.1")
 
-st.subheader("AI STRATEGY LAB")
+st.subheader("⚡ SCALPING STRATEGY LAB")
 
 st.write("Mercados: Solana Memecoins + Hyperliquid Perps")
-st.write("Temporalidad: 4H")
-st.write("Histórico: hasta 180 días en perps y hasta 1000 velas en memecoins.")
-st.write("Capital de referencia: 100 USDT")
-st.write("Modo: PAPER — sin órdenes reales")
+st.write("Temporalidad: 1 minuto")
+st.write("Capital virtual: 100 USDT")
+st.write("Tamaño por operación: 25 USDT")
+st.write("BTC: EXCLUIDO")
+st.write("Modo: PAPER ONLY")
 
 
 # ------------------------------------------------------------
@@ -6559,17 +6940,20 @@ st.write("Modo: PAPER — sin órdenes reales")
 # ------------------------------------------------------------
 
 if st.button(
-    "🚀 EJECUTAR AI STRATEGY LAB",
-    key="at21_strategy_lab_execute"
+    "🚀 EJECUTAR SCALPING LAB",
+    key="at21_scalping_lab_20261229"
 ):
 
     all_results = []
 
     try:
 
+        # -----------------------------------------------
         # MEMECOINS
+        # -----------------------------------------------
+
         with st.spinner(
-            "Analizando memecoins de Solana..."
+            "Descargando datos de memecoins..."
         ):
 
             memes = at9_get_memecoins()
@@ -6580,32 +6964,34 @@ if st.button(
                 and "Direccion" in memes.columns
             ):
 
-                meme_candidates = memes.copy()
+                candidates = memes.copy()
 
-                if "Liquidez USD" in meme_candidates.columns:
+                if "Liquidez USD" in candidates.columns:
 
-                    meme_candidates["Liquidez USD"] = (
-                        pd.to_numeric(
-                            meme_candidates["Liquidez USD"],
-                            errors="coerce"
-                        )
+                    candidates["Liquidez USD"] = pd.to_numeric(
+                        candidates["Liquidez USD"],
+                        errors="coerce"
                     )
 
-                    meme_candidates = meme_candidates.sort_values(
+                    candidates = candidates[
+                        candidates["Liquidez USD"] >= 20000
+                    ]
+
+                    candidates = candidates.sort_values(
                         "Liquidez USD",
                         ascending=False
                     )
 
-                meme_candidates = (
-                    meme_candidates.drop_duplicates(
+                candidates = (
+                    candidates.drop_duplicates(
                         subset=["Direccion"]
                     )
-                    .head(3)
+                    .head(AT21_MEME_LIMIT)
                 )
 
-                for _, row in meme_candidates.iterrows():
+                for _, row in candidates.iterrows():
 
-                    name = row.get(
+                    token_name = row.get(
                         "Nombre",
                         row["Direccion"]
                     )
@@ -6614,33 +7000,56 @@ if st.button(
                         row["Direccion"]
                     )
 
-                    meme_results = at21_test_memecoin(
-                        name,
+                    meme_df = at21_get_meme_candles(
                         token_address
                     )
 
-                    all_results.extend(
-                        meme_results
-                    )
+                    if not meme_df.empty:
 
-        # PERPS
+                        meme_results = at21_test_asset(
+                            token_name,
+                            meme_df,
+                            "MEMECOIN"
+                        )
+
+                        all_results.extend(
+                            meme_results
+                        )
+
+        # -----------------------------------------------
+        # PERPETUALS
+        # -----------------------------------------------
+
         with st.spinner(
-            "Analizando mercados perpetuos..."
+            "Descargando velas de perps..."
         ):
 
-            perp_markets = at21_get_perp_markets()
+            markets = at21_get_perp_markets()
 
-            for market in perp_markets:
+            for market in markets:
 
-                perp_results = at21_test_perp(
-                    market["symbol"]
+                coin = market["symbol"]
+
+                perp_df = at21_get_perp_candles(
+                    coin
                 )
 
-                all_results.extend(
-                    perp_results
-                )
+                if not perp_df.empty:
 
-        # SAVE
+                    perp_results = at21_test_asset(
+                        coin,
+                        perp_df,
+                        "PERP"
+                    )
+
+                    all_results.extend(
+                        perp_results
+                    )
+
+        # -----------------------------------------------
+        # SAVE RESULTS
+        # -----------------------------------------------
+
         if all_results:
 
             final_results = pd.DataFrame(
@@ -6648,18 +7057,18 @@ if st.button(
             )
 
             st.session_state[
-                "at21_strategy_results"
+                "at21_scalping_results"
             ] = final_results
 
             st.success(
-                "AI STRATEGY LAB terminado."
+                "Scalping Lab terminado."
             )
 
         else:
 
             st.warning(
-                "No se han obtenido suficientes datos históricos. "
-                "Puede deberse a límites de API o falta de velas."
+                "No se han obtenido datos suficientes. "
+                "Comprueba las fuentes o los límites de API."
             )
 
     except Exception as error:
@@ -6670,18 +7079,18 @@ if st.button(
 
 
 # ------------------------------------------------------------
-# RESULTS
+# DISPLAY RESULTS
 # ------------------------------------------------------------
 
-if "at21_strategy_results" in st.session_state:
+if "at21_scalping_results" in st.session_state:
 
     results = st.session_state[
-        "at21_strategy_results"
+        "at21_scalping_results"
     ]
 
     st.divider()
 
-    st.subheader("📊 RESULTADOS")
+    st.subheader("📊 RESULTADOS DE TODAS LAS ESTRATEGIAS")
 
     st.dataframe(
         results.round(2),
@@ -6689,7 +7098,7 @@ if "at21_strategy_results" in st.session_state:
         hide_index=True
     )
 
-    st.subheader("🏆 MEJORES ESTRATEGIAS")
+    st.subheader("🏆 MEJORES RESULTADOS")
 
     eligible = results[
         results["Operaciones"] >= 5
@@ -6699,18 +7108,18 @@ if "at21_strategy_results" in st.session_state:
 
         summary = (
             eligible.groupby(
-                ["Mercado", "Activo", "Temporalidad", "Estrategia"]
+                ["Mercado", "Activo", "Estrategia"]
             )
             .agg(
                 Rentabilidad=("Rentabilidad %", "mean"),
-                Diferencia=("Diferencia benchmark", "mean"),
-                Drawdown=("Drawdown %", "mean"),
                 Operaciones=("Operaciones", "sum"),
-                Win_Rate=("Win Rate %", "mean")
+                Win_Rate=("Win Rate %", "mean"),
+                Drawdown=("Drawdown %", "mean"),
+                Profit_Factor=("Profit Factor", "mean")
             )
             .reset_index()
             .sort_values(
-                "Diferencia",
+                "Rentabilidad",
                 ascending=False
             )
         )
@@ -6724,16 +7133,16 @@ if "at21_strategy_results" in st.session_state:
     else:
 
         st.warning(
-            "Ninguna estrategia ha alcanzado cinco operaciones. "
-            "No hay evidencia suficiente para seleccionar ganadoras."
+            "No hay estrategias con cinco o más operaciones. "
+            "No se puede seleccionar una ganadora."
         )
 
     st.info(
-        "Los resultados son simulaciones históricas. "
-        "No incluyen necesariamente todos los costes reales, "
-        "funding, slippage variable, impacto de mercado ni "
-        "riesgo de liquidez. Las ventanas y activos también "
-        "pueden tener historiales diferentes."
+        "Las velas de 1 minuto contienen mucho ruido. "
+        "Los costes de esta simulación son estimaciones, "
+        "no tarifas verificadas. No se incluyen funding, "
+        "liquidaciones, impacto real de mercado ni "
+        "deslizamiento variable. Resultados solo de investigación."
     )
 
 
@@ -6742,8 +7151,7 @@ if "at21_strategy_results" in st.session_state:
 # ------------------------------------------------------------
 
 st.caption(
-    "AI TRADING TERMINAL 21.0 | "
-    "AI STRATEGY LAB | PAPER MODE"
+    "AI TRADING TERMINAL 21.1 | "
+    "1 MINUTE SCALPING LAB | PAPER MODE"
 )
-
 
