@@ -5701,6 +5701,511 @@ st.caption(
     "Backtest experimental, sin órdenes reales."
 )
 
+# ============================================================
+# AI TRADING TERMINAL 19.0
+# BTC RESEARCH LAB — 180 DAYS
+# 1H / 4H / WALK-FORWARD / BUY & HOLD
+# PAPER MODE ONLY
+# ============================================================
+
+import streamlit as st
+import pandas as pd
+import requests
+import time
+
+
+AT19_URL = "https://api.hyperliquid.xyz/info"
+AT19_DAYS = 180
+AT19_CHUNK_DAYS = 30
+
+
+# ------------------------------------------------------------
+# DOWNLOAD 180 DAYS IN CHUNKS
+# ------------------------------------------------------------
+
+def at19_get_history(coin="BTC", days=180):
+
+    end_time = int(time.time() * 1000)
+    start_time = end_time - days * 86400000
+
+    chunk_ms = AT19_CHUNK_DAYS * 86400000
+
+    all_candles = []
+    cursor = start_time
+
+    while cursor < end_time:
+
+        chunk_end = min(
+            cursor + chunk_ms,
+            end_time
+        )
+
+        payload = {
+            "type": "candleSnapshot",
+            "req": {
+                "coin": coin,
+                "interval": "1h",
+                "startTime": cursor,
+                "endTime": chunk_end
+            }
+        }
+
+        response = requests.post(
+            AT19_URL,
+            json=payload,
+            timeout=30
+        )
+
+        response.raise_for_status()
+
+        result = response.json()
+
+        if isinstance(result, list):
+            all_candles.extend(result)
+
+        cursor = chunk_end
+
+        time.sleep(0.15)
+
+    if not all_candles:
+        return pd.DataFrame()
+
+    df = pd.DataFrame(all_candles)
+
+    required = ["t", "o", "h", "l", "c"]
+
+    if not all(col in df.columns for col in required):
+        return pd.DataFrame()
+
+    for col in required:
+        df[col] = pd.to_numeric(
+            df[col], errors="coerce"
+        )
+
+    if "v" not in df.columns:
+        df["v"] = 0.0
+
+    df["v"] = pd.to_numeric(
+        df["v"], errors="coerce"
+    ).fillna(0)
+
+    df = df.dropna(
+        subset=["t", "o", "h", "l", "c"]
+    )
+
+    df = df.drop_duplicates("t")
+    df = df.sort_values("t")
+
+    df["Fecha"] = pd.to_datetime(
+        df["t"],
+        unit="ms",
+        utc=True
+    )
+
+    return df.reset_index(drop=True)
+
+
+# ------------------------------------------------------------
+# CONVERT 1H TO 4H
+# ------------------------------------------------------------
+
+def at19_make_4h(df):
+
+    if df.empty:
+        return pd.DataFrame()
+
+    data = df.copy()
+
+    data = data.set_index("Fecha")
+
+    result = data.resample("4h").agg({
+        "o": "first",
+        "h": "max",
+        "l": "min",
+        "c": "last",
+        "v": "sum"
+    })
+
+    result = result.dropna(
+        subset=["o", "h", "l", "c"]
+    )
+
+    result = result.reset_index()
+
+    return result
+
+
+# ------------------------------------------------------------
+# BUY & HOLD BENCHMARK
+# Same 25 USDT exposure as each strategy
+# ------------------------------------------------------------
+
+def at19_buy_hold(df, start_index, end_index):
+
+    if end_index - start_index < 2:
+        return None
+
+    entry_raw = float(
+        df.iloc[start_index]["o"]
+    )
+
+    exit_raw = float(
+        df.iloc[end_index - 1]["c"]
+    )
+
+    entry = entry_raw * (1 + AT18_SLIPPAGE)
+    exit_price = exit_raw * (1 - AT18_SLIPPAGE)
+
+    gross_pct = (
+        exit_price / entry - 1
+    )
+
+    entry_fee = AT18_TRADE_SIZE * AT18_FEE
+
+    exit_fee = (
+        AT18_TRADE_SIZE
+        * (exit_price / entry)
+        * AT18_FEE
+    )
+
+    pnl = (
+        AT18_TRADE_SIZE * gross_pct
+        - entry_fee
+        - exit_fee
+    )
+
+    capital = AT18_CAPITAL + pnl
+
+    return {
+        "capital": capital,
+        "pnl": pnl,
+        "return": (
+            capital / AT18_CAPITAL - 1
+        ) * 100
+    }
+
+
+# ------------------------------------------------------------
+# MAX DRAWDOWN FROM EQUITY
+# ------------------------------------------------------------
+
+def at19_drawdown(equity):
+
+    if equity.empty:
+        return 0.0
+
+    peak = equity["Capital"].cummax()
+
+    dd = (
+        (peak - equity["Capital"]) / peak
+    ) * 100
+
+    return float(dd.max())
+
+
+# ------------------------------------------------------------
+# RUN ONE TIMEFRAME
+# ------------------------------------------------------------
+
+def at19_evaluate_timeframe(df, timeframe):
+
+    if df.empty or len(df) < 400:
+        return None
+
+    prepared = at18_prepare_data(df)
+
+    split = int(len(prepared) * 0.70)
+
+    if split <= 200 or len(prepared) - split < 50:
+        return None
+
+    output = {}
+
+    for strategy in AT18_STRATEGIES:
+
+        train = at18_backtest(
+            prepared,
+            strategy,
+            200,
+            split
+        )
+
+        validation = at18_backtest(
+            prepared,
+            strategy,
+            split,
+            len(prepared)
+        )
+
+        train_benchmark = at19_buy_hold(
+            prepared,
+            200,
+            split
+        )
+
+        validation_benchmark = at19_buy_hold(
+            prepared,
+            split,
+            len(prepared)
+        )
+
+        output[strategy] = {
+            "train": train,
+            "validation": validation,
+            "train_benchmark": train_benchmark,
+            "validation_benchmark": validation_benchmark
+        }
+
+    return output
+
+
+# ------------------------------------------------------------
+# RESULTS TABLE
+# ------------------------------------------------------------
+
+def at19_build_table(results, period):
+
+    rows = []
+
+    for timeframe, strategies in results.items():
+
+        for strategy, values in strategies.items():
+
+            result = values[period]
+
+            benchmark = values[
+                "train_benchmark"
+                if period == "train"
+                else "validation_benchmark"
+            ]
+
+            rows.append({
+                "Temporalidad": timeframe,
+                "Estrategia": strategy,
+                "Rentabilidad %": round(
+                    result["return"], 2
+                ),
+                "Buy & Hold %": round(
+                    benchmark["return"], 2
+                ),
+                "Diferencia vs BTC": round(
+                    result["return"] - benchmark["return"], 2
+                ),
+                "Operaciones": result["trades"],
+                "Win Rate %": round(
+                    result["win_rate"], 1
+                ),
+                "Drawdown %": round(
+                    result["drawdown"], 2
+                ),
+                "Profit Factor": (
+                    round(result["profit_factor"], 2)
+                    if result["profit_factor"] is not None
+                    else None
+                )
+            })
+
+    return pd.DataFrame(rows)
+
+
+# ============================================================
+# USER INTERFACE
+# ============================================================
+
+st.divider()
+
+st.header("🔬 AI TRADING TERMINAL 19.0")
+st.subheader("BTC RESEARCH LAB")
+
+st.write("Mercado: BTC")
+st.write("Histórico: 180 días")
+st.write("Temporalidades: 1h y 4h")
+st.write("Entrenamiento: 70%")
+st.write("Validación: 30%")
+st.write("Capital simulado: 100 USDT")
+st.write("Exposición por operación: 25 USDT")
+
+st.info(
+    "Este módulo investiga estrategias. "
+    "No ejecuta compras ni ventas reales."
+)
+
+if st.button(
+    "🚀 INICIAR INVESTIGACIÓN BTC",
+    key="at19_run"
+):
+
+    try:
+
+        with st.spinner(
+            "Descargando 180 días de BTC..."
+        ):
+
+            history_1h = at19_get_history(
+                "BTC",
+                AT19_DAYS
+            )
+
+            history_4h = at19_make_4h(
+                history_1h
+            )
+
+        if history_1h.empty:
+
+            st.error(
+                "No se han podido descargar los datos."
+            )
+
+        else:
+
+            st.write(
+                f"Velas 1h descargadas: {len(history_1h)}"
+            )
+
+            st.write(
+                f"Velas 4h calculadas: {len(history_4h)}"
+            )
+
+            with st.spinner(
+                "Probando estrategias y benchmarks..."
+            ):
+
+                results = {}
+
+                if len(history_1h) >= 400:
+
+                    results["1H"] = at19_evaluate_timeframe(
+                        history_1h,
+                        "1H"
+                    )
+
+                if len(history_4h) >= 400:
+
+                    results["4H"] = at19_evaluate_timeframe(
+                        history_4h,
+                        "4H"
+                    )
+
+                results = {
+                    key: value
+                    for key, value in results.items()
+                    if value is not None
+                }
+
+                st.session_state["at19_results"] = results
+
+                st.session_state["at19_history_1h"] = history_1h
+
+                st.success(
+                    "Investigación terminada."
+                )
+
+    except Exception as error:
+
+        st.error(
+            f"Error en investigación: {error}"
+        )
+
+
+# ============================================================
+# DISPLAY RESULTS
+# ============================================================
+
+if "at19_results" in st.session_state:
+
+    results = st.session_state["at19_results"]
+
+    st.divider()
+
+    st.subheader("📊 ENTRENAMIENTO — 70%")
+
+    train_table = at19_build_table(
+        results,
+        "train"
+    )
+
+    st.dataframe(
+        train_table,
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.subheader("🧪 VALIDACIÓN — 30%")
+
+    validation_table = at19_build_table(
+        results,
+        "validation"
+    )
+
+    st.dataframe(
+        validation_table,
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.subheader("🏆 MEJORES RESULTADOS DE VALIDACIÓN")
+
+    valid_candidates = validation_table[
+        validation_table["Operaciones"] >= 5
+    ]
+
+    if not valid_candidates.empty:
+
+        best = valid_candidates.sort_values(
+            "Diferencia vs BTC",
+            ascending=False
+        ).iloc[0]
+
+        st.write(
+            f"**Estrategia:** {best['Estrategia']}"
+        )
+
+        st.write(
+            f"**Temporalidad:** {best['Temporalidad']}"
+        )
+
+        st.metric(
+            "Rentabilidad",
+            f"{best['Rentabilidad %']:+.2f}%"
+        )
+
+        st.metric(
+            "Diferencia frente a Buy & Hold",
+            f"{best['Diferencia vs BTC']:+.2f} puntos"
+        )
+
+        if best["Diferencia vs BTC"] <= 0:
+
+            st.warning(
+                "La estrategia no ha superado a Buy & Hold "
+                "en esta validación."
+            )
+
+        else:
+
+            st.success(
+                "Ha superado a Buy & Hold en esta muestra. "
+                "Todavía necesita más pruebas."
+            )
+
+    else:
+
+        st.warning(
+            "Ninguna estrategia tiene suficientes operaciones "
+            "en validación."
+        )
+
+    st.caption(
+        "Importante: el benchmark usa 25 USDT de exposición, "
+        "igual que cada operación de las estrategias. "
+        "No incluye funding histórico ni liquidaciones. "
+        "Los resultados no garantizan beneficios futuros."
+    )
+
+st.caption(
+    "AI TRADING TERMINAL 19.0 | BTC | PAPER MODE"
+)
+
 
 
 
