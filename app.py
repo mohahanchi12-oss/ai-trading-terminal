@@ -8101,3 +8101,213 @@ st.caption(
     "AI TRADING TERMINAL 22.0 · PAPER MODE ONLY"
 )
 
+# ============================================================
+# AI TRADING TERMINAL 23.0
+# TRADE DIAGNOSTICS
+# ============================================================
+
+st.divider()
+st.header("🔬 TRADE DIAGNOSTICS 23.0")
+st.caption("Análisis de operaciones: bruto, costes, dirección y salidas.")
+
+def at23_find_test_trades(data, path=""):
+    found = []
+
+    if isinstance(data, dict):
+        for key, value in data.items():
+            current_path = f"{path}/{key}"
+
+            if isinstance(value, dict):
+                period = str(key).lower()
+
+                if period in ["test", "testing", "prueba"]:
+                    trades = value.get("Trades", value.get("trades", []))
+                    if isinstance(trades, list):
+                        found.append((current_path, trades))
+
+                found.extend(at23_find_test_trades(value, current_path))
+
+            elif isinstance(value, list):
+                found.extend(at23_find_test_trades(value, current_path))
+
+    elif isinstance(data, list):
+        for index, value in enumerate(data):
+            found.extend(
+                at23_find_test_trades(value, f"{path}/{index}")
+            )
+
+    return found
+
+
+def at23_number(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def at23_analyze(trades):
+    rows = []
+
+    for trade in trades:
+        if not isinstance(trade, dict):
+            continue
+
+        rows.append({
+            "Dirección": str(
+                trade.get("Dirección", "DESCONOCIDA")
+            ).upper(),
+            "Bruto": at23_number(trade.get("Bruto", 0)),
+            "Comisiones": at23_number(
+                trade.get("Comisiones", 0)
+            ),
+            "Deslizamiento": at23_number(
+                trade.get("Deslizamiento", 0)
+            ),
+            "Resultado": at23_number(
+                trade.get("Resultado", 0)
+            ),
+            "Motivo": str(
+                trade.get("Motivo", "DESCONOCIDO")
+            ).upper()
+        })
+
+    return pd.DataFrame(rows)
+
+
+if st.button(
+    "🔍 ANALIZAR OPERACIONES TEST",
+    key="at23_diagnostics_button"
+):
+
+    results = st.session_state.get("at22_results")
+
+    if not results:
+        st.warning(
+            "No hay resultados del módulo 22.0. "
+            "Ejecuta primero el QUALITY ENGINE."
+        )
+
+    else:
+        test_groups = at23_find_test_trades(results)
+
+        if not test_groups:
+            st.warning(
+                "No se encontraron operaciones TEST. "
+                "Comprueba que el backtest haya generado trades."
+            )
+
+        else:
+            all_trades = []
+
+            for path, trades in test_groups:
+                for trade in trades:
+                    if isinstance(trade, dict):
+                        trade_copy = trade.copy()
+                        trade_copy["Activo / Periodo"] = path
+                        all_trades.append(trade_copy)
+
+            df23 = at23_analyze(all_trades)
+
+            if df23.empty:
+                st.warning("No hay operaciones para analizar.")
+
+            else:
+                st.subheader("📊 RESULTADO GLOBAL TEST")
+
+                gross = df23["Bruto"].sum()
+                fees = df23["Comisiones"].sum()
+                slippage = df23["Deslizamiento"].sum()
+                net = df23["Resultado"].sum()
+
+                c1, c2, c3, c4 = st.columns(4)
+
+                c1.metric("Resultado bruto", f"{gross:+.4f} USDT")
+                c2.metric("Comisiones", f"{fees:.4f} USDT")
+                c3.metric("Deslizamiento", f"{slippage:.4f} USDT")
+                c4.metric("Resultado neto", f"{net:+.4f} USDT")
+
+                st.subheader("🟢 LONG vs 🔴 SHORT")
+
+                direction_table = (
+                    df23.groupby("Dirección")
+                    .agg(
+                        Operaciones=("Resultado", "count"),
+                        Bruto=("Bruto", "sum"),
+                        Comisiones=("Comisiones", "sum"),
+                        Deslizamiento=("Deslizamiento", "sum"),
+                        Neto=("Resultado", "sum")
+                    )
+                    .reset_index()
+                )
+
+                st.dataframe(
+                    direction_table,
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                st.subheader("🚪 MOTIVOS DE CIERRE")
+
+                reason_table = (
+                    df23.groupby("Motivo")
+                    .agg(
+                        Operaciones=("Resultado", "count"),
+                        Resultado=("Resultado", "sum")
+                    )
+                    .reset_index()
+                )
+
+                st.dataframe(
+                    reason_table,
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                st.subheader("📋 HISTORIAL DE OPERACIONES")
+
+                st.dataframe(
+                    df23,
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                st.subheader("🧠 DIAGNÓSTICO AUTOMÁTICO")
+
+                if gross <= 0:
+                    st.error(
+                        "La estrategia pierde antes de descontar "
+                        "los costes. Hay que revisar las entradas."
+                    )
+
+                elif net <= 0:
+                    st.warning(
+                        "La estrategia genera beneficio bruto, "
+                        "pero los costes se comen el resultado."
+                    )
+
+                else:
+                    st.success(
+                        "El resultado neto de las operaciones "
+                        "TEST es positivo."
+                    )
+
+                if not direction_table.empty:
+                    worst = direction_table.sort_values(
+                        "Neto"
+                    ).iloc[0]
+
+                    st.info(
+                        f"La dirección con peor resultado es "
+                        f"{worst['Dirección']}: "
+                        f"{worst['Neto']:+.4f} USDT."
+                    )
+
+                st.caption(
+                    "Diagnóstico basado en los trades guardados "
+                    "por el módulo 22.0. No representa resultados "
+                    "de trading real."
+                )
+
+st.caption("AI TRADING TERMINAL 23.0 — PAPER MODE")
+
