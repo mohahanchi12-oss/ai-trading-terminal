@@ -6206,6 +6206,242 @@ st.caption(
     "AI TRADING TERMINAL 19.0 | BTC | PAPER MODE"
 )
 
+# ============================================================
+# AI TRADING TERMINAL 20.0
+# ROBUSTNESS TESTER
+# BTC / PAPER MODE
+# ============================================================
+
+import streamlit as st
+import pandas as pd
+import time
+
+
+AT20_WINDOWS = [30, 60, 90]
+
+
+# ------------------------------------------------------------
+# PREPARE HISTORICAL WINDOWS
+# ------------------------------------------------------------
+
+def at20_get_window(df, days):
+
+    if df.empty:
+        return pd.DataFrame()
+
+    end_time = df["t"].max()
+
+    start_time = end_time - days * 86400000
+
+    result = df[
+        df["t"] >= start_time
+    ].copy()
+
+    return result.reset_index(drop=True)
+
+
+# ------------------------------------------------------------
+# RUN ROBUSTNESS TEST
+# ------------------------------------------------------------
+
+def at20_run_tests(df, timeframe):
+
+    results = []
+
+    for days in AT20_WINDOWS:
+
+        window = at20_get_window(
+            df,
+            days
+        )
+
+        if len(window) < 220:
+            continue
+
+        prepared = at18_prepare_data(window)
+
+        for strategy in AT18_STRATEGIES:
+
+            result = at18_backtest(
+                prepared,
+                strategy,
+                200,
+                len(prepared)
+            )
+
+            benchmark = at19_buy_hold(
+                prepared,
+                200,
+                len(prepared)
+            )
+
+            results.append({
+                "Temporalidad": timeframe,
+                "Periodo días": days,
+                "Estrategia": strategy,
+                "Rentabilidad %": result["return"],
+                "Buy & Hold %": benchmark["return"],
+                "Diferencia BTC": (
+                    result["return"] - benchmark["return"]
+                ),
+                "Operaciones": result["trades"],
+                "Win Rate %": result["win_rate"],
+                "Drawdown %": result["drawdown"],
+                "Profit Factor": result["profit_factor"]
+            })
+
+    return pd.DataFrame(results)
+
+
+# ------------------------------------------------------------
+# USER INTERFACE
+# ------------------------------------------------------------
+
+st.divider()
+
+st.header("🧪 AI TRADING TERMINAL 20.0")
+st.subheader("ROBUSTNESS TESTER")
+
+st.write("Mercado: BTC")
+st.write("Periodos: 30 / 60 / 90 días")
+st.write("Temporalidades: 1H / 4H")
+st.write("Estrategias: 4")
+st.write("Capital virtual: 100 USDT")
+
+if st.button(
+    "🚀 EJECUTAR ROBUSTNESS TEST",
+    key="at20_run"
+):
+
+    try:
+
+        with st.spinner(
+            "Descargando histórico y probando estrategias..."
+        ):
+
+            history = at19_get_history(
+                "BTC",
+                180
+            )
+
+            if history.empty:
+
+                st.error(
+                    "No se han podido obtener datos."
+                )
+
+            else:
+
+                history_4h = at19_make_4h(
+                    history
+                )
+
+                result_1h = at20_run_tests(
+                    history,
+                    "1H"
+                )
+
+                result_4h = at20_run_tests(
+                    history_4h,
+                    "4H"
+                )
+
+                combined = pd.concat(
+                    [result_1h, result_4h],
+                    ignore_index=True
+                )
+
+                st.session_state["at20_results"] = combined
+
+                st.success(
+                    "Pruebas terminadas."
+                )
+
+    except Exception as error:
+
+        st.error(
+            f"Error: {error}"
+        )
+
+
+# ------------------------------------------------------------
+# RESULTS
+# ------------------------------------------------------------
+
+if "at20_results" in st.session_state:
+
+    results = st.session_state["at20_results"]
+
+    st.subheader("📊 RESULTADOS COMPLETOS")
+
+    st.dataframe(
+        results.round(2),
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.subheader("🏆 MEJORES ESTRATEGIAS")
+
+    eligible = results[
+        results["Operaciones"] >= 5
+    ].copy()
+
+    if not eligible.empty:
+
+        summary = (
+            eligible.groupby(
+                ["Temporalidad", "Estrategia"]
+            )
+            .agg(
+                Periodos=("Periodo días", "count"),
+                Rentabilidad_media=("Rentabilidad %", "mean"),
+                Diferencia_media=("Diferencia BTC", "mean"),
+                Drawdown_medio=("Drawdown %", "mean"),
+                Operaciones=("Operaciones", "sum")
+            )
+            .reset_index()
+        )
+
+        summary = summary.sort_values(
+            "Diferencia_media",
+            ascending=False
+        )
+
+        st.dataframe(
+            summary.round(2),
+            use_container_width=True,
+            hide_index=True
+        )
+
+        st.subheader("📈 Rentabilidad por periodo")
+
+        chart_data = results.pivot_table(
+            index="Periodo días",
+            columns=["Temporalidad", "Estrategia"],
+            values="Rentabilidad %",
+            aggfunc="first"
+        )
+
+        st.line_chart(chart_data)
+
+        st.info(
+            "Una estrategia que gana en varios periodos "
+            "merece más investigación. No significa que "
+            "esté validada para operar."
+        )
+
+    else:
+
+        st.warning(
+            "No hay suficientes operaciones para evaluar "
+            "la robustez de las estrategias."
+        )
+
+st.caption(
+    "AI TRADING TERMINAL 20.0 | "
+    "Investigación histórica | PAPER MODE"
+)
+
 
 
 
