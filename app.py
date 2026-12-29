@@ -6207,186 +6207,465 @@ st.caption(
 )
 
 # ============================================================
-# AI TRADING TERMINAL 20.0
-# ROBUSTNESS TESTER — COMPLETE FIX
-# BTC / PAPER MODE
+# AI TRADING TERMINAL 21.0
+# AI STRATEGY LAB
+# SOLANA MEMECOINS + PERPETUALS
+# PAPER MODE ONLY
 # ============================================================
 
 import streamlit as st
 import pandas as pd
-
-AT20_WINDOWS = [30, 60, 90]
-
-
-# ------------------------------------------------------------
-# HISTORICAL WINDOWS
-# ------------------------------------------------------------
-
-def at20_get_window(df, days, timeframe):
-
-    if df is None or df.empty:
-        return pd.DataFrame()
-
-    candles_per_day = 24 if timeframe == "1H" else 6
-
-    required_rows = days * candles_per_day
-
-    return df.tail(required_rows).copy().reset_index(drop=True)
+import requests
+import time
 
 
 # ------------------------------------------------------------
-# ROBUSTNESS TEST
+# CONFIG
 # ------------------------------------------------------------
 
-def at20_run_tests(df, timeframe):
+AT21_INITIAL_CAPITAL = 100
+AT21_TRADE_SIZE = 25
+AT21_MIN_CANDLES = 220
 
-    results = []
+AT21_GECKO = "https://api.geckoterminal.com/api/v2"
+AT21_HYPERLIQUID = "https://api.hyperliquid.xyz/info"
 
-    for days in AT20_WINDOWS:
 
-        window = at20_get_window(
-            df,
-            days,
-            timeframe
+# ------------------------------------------------------------
+# GECKOTERMINAL — MEMECOIN POOL DISCOVERY
+# ------------------------------------------------------------
+
+@st.cache_data(ttl=300)
+def at21_get_meme_candles(token_address):
+
+    try:
+
+        headers = {
+            "Accept": "application/json;version=20230302"
+        }
+
+        pool_url = (
+            f"{AT21_GECKO}/networks/solana/"
+            f"tokens/{token_address}/pools"
         )
 
-        if len(window) < 220:
-            continue
+        response = requests.get(
+            pool_url,
+            headers=headers,
+            timeout=20
+        )
 
-        try:
+        response.raise_for_status()
 
-            prepared = at18_prepare_data(window)
+        pools = response.json().get("data", [])
 
-            for strategy in AT18_STRATEGIES:
+        if not pools:
+            return pd.DataFrame()
 
-                result = at18_backtest(
-                    prepared,
-                    strategy,
-                    200,
-                    len(prepared)
-                )
+        # Elegir el pool con mayor liquidez
+        best_pool = max(
+            pools,
+            key=lambda p: float(
+                p.get("attributes", {}).get(
+                    "reserve_in_usd", 0
+                ) or 0
+            )
+        )
 
-                benchmark = at19_buy_hold(
-                    prepared,
-                    200,
-                    len(prepared)
-                )
+        pool_address = best_pool.get(
+            "attributes", {}
+        ).get("address")
 
-                results.append({
+        if not pool_address:
+            return pd.DataFrame()
 
-                    "Temporalidad": timeframe,
-                    "Periodo días": days,
-                    "Estrategia": str(strategy),
+        time.sleep(1)
 
-                    "Rentabilidad %": result["return"],
+        # Velas de 4 horas, hasta 1000 registros
+        candle_url = (
+            f"{AT21_GECKO}/networks/solana/"
+            f"pools/{pool_address}/ohlcv/hour"
+        )
 
-                    "Buy & Hold %": benchmark["return"],
+        candle_response = requests.get(
+            candle_url,
+            params={
+                "aggregate": 4,
+                "limit": 1000,
+                "currency": "usd"
+            },
+            headers=headers,
+            timeout=20
+        )
 
-                    "Diferencia BTC": (
-                        result["return"] -
-                        benchmark["return"]
-                    ),
+        candle_response.raise_for_status()
 
-                    "Operaciones": result["trades"],
+        candle_data = (
+            candle_response.json()
+            .get("data", {})
+            .get("attributes", {})
+            .get("ohlcv_list", [])
+        )
 
-                    "Win Rate %": result["win_rate"],
+        if not candle_data:
+            return pd.DataFrame()
 
-                    "Drawdown %": result["drawdown"],
+        df = pd.DataFrame(
+            candle_data,
+            columns=["t", "o", "h", "l", "c", "v"]
+        )
 
-                    "Profit Factor": result["profit_factor"]
-
-                })
-
-        except Exception as error:
-
-            st.warning(
-                f"Error {timeframe} / {days} días: {error}"
+        for col in ["t", "o", "h", "l", "c", "v"]:
+            df[col] = pd.to_numeric(
+                df[col],
+                errors="coerce"
             )
 
-    return pd.DataFrame(results)
+        df = df.dropna(
+            subset=["o", "h", "l", "c", "v"]
+        )
+
+        df = df.sort_values("t")
+        df = df.drop_duplicates("t")
+
+        return df.reset_index(drop=True)
+
+    except Exception:
+        return pd.DataFrame()
 
 
 # ------------------------------------------------------------
-# DASHBOARD
+# MEMECOIN BACKTEST
+# ------------------------------------------------------------
+
+def at21_test_memecoin(token_name, token_address):
+
+    df = at21_get_meme_candles(
+        token_address
+    )
+
+    if df is None or len(df) < AT21_MIN_CANDLES:
+        return []
+
+    try:
+
+        prepared = at18_prepare_data(df)
+
+        if len(prepared) <= 200:
+            return []
+
+        results = []
+
+        benchmark = at19_buy_hold(
+            prepared,
+            200,
+            len(prepared)
+        )
+
+        for strategy in AT18_STRATEGIES:
+
+            result = at18_backtest(
+                prepared,
+                strategy,
+                200,
+                len(prepared)
+            )
+
+            results.append({
+
+                "Mercado": "MEMECOIN",
+                "Activo": str(token_name),
+                "Temporalidad": "4H",
+                "Estrategia": str(strategy),
+
+                "Rentabilidad %": result["return"],
+
+                "Buy & Hold %": benchmark["return"],
+
+                "Diferencia benchmark": (
+                    result["return"] -
+                    benchmark["return"]
+                ),
+
+                "Operaciones": result["trades"],
+
+                "Win Rate %": result["win_rate"],
+
+                "Drawdown %": result["drawdown"],
+
+                "Profit Factor": result["profit_factor"]
+
+            })
+
+        return results
+
+    except Exception:
+        return []
+
+
+# ------------------------------------------------------------
+# HYPERLIQUID — TOP PERPETUAL MARKETS
+# ------------------------------------------------------------
+
+@st.cache_data(ttl=300)
+def at21_get_perp_markets():
+
+    try:
+
+        response = requests.post(
+            AT21_HYPERLIQUID,
+            json={"type": "metaAndAssetCtxs"},
+            timeout=20
+        )
+
+        response.raise_for_status()
+
+        data = response.json()
+
+        meta = data[0]
+        contexts = data[1]
+
+        markets = []
+
+        for asset, context in zip(
+            meta["universe"],
+            contexts
+        ):
+
+            symbol = asset.get("name")
+
+            if not symbol or symbol == "BTC":
+                continue
+
+            volume = float(
+                context.get("dayNtlVlm", 0) or 0
+            )
+
+            markets.append({
+                "symbol": symbol,
+                "volume": volume
+            })
+
+        markets.sort(
+            key=lambda x: x["volume"],
+            reverse=True
+        )
+
+        return markets[:3]
+
+    except Exception:
+        return []
+
+
+# ------------------------------------------------------------
+# PERPS BACKTEST
+# ------------------------------------------------------------
+
+def at21_test_perp(coin):
+
+    try:
+
+        history = at19_get_history(
+            coin,
+            180
+        )
+
+        if history is None or history.empty:
+            return []
+
+        # Convertir 1H a 4H
+        history_4h = at19_make_4h(
+            history
+        )
+
+        if len(history_4h) < AT21_MIN_CANDLES:
+            return []
+
+        prepared = at18_prepare_data(
+            history_4h
+        )
+
+        if len(prepared) <= 200:
+            return []
+
+        benchmark = at19_buy_hold(
+            prepared,
+            200,
+            len(prepared)
+        )
+
+        results = []
+
+        for strategy in AT18_STRATEGIES:
+
+            result = at18_backtest(
+                prepared,
+                strategy,
+                200,
+                len(prepared)
+            )
+
+            results.append({
+
+                "Mercado": "PERP",
+                "Activo": coin,
+                "Temporalidad": "4H",
+                "Estrategia": str(strategy),
+
+                "Rentabilidad %": result["return"],
+
+                "Buy & Hold %": benchmark["return"],
+
+                "Diferencia benchmark": (
+                    result["return"] -
+                    benchmark["return"]
+                ),
+
+                "Operaciones": result["trades"],
+
+                "Win Rate %": result["win_rate"],
+
+                "Drawdown %": result["drawdown"],
+
+                "Profit Factor": result["profit_factor"]
+
+            })
+
+        return results
+
+    except Exception:
+        return []
+
+
+# ------------------------------------------------------------
+# USER INTERFACE
 # ------------------------------------------------------------
 
 st.divider()
 
-st.header("🧪 AI TRADING TERMINAL 20.0")
+st.header("🧠 AI TRADING TERMINAL 21.0")
 
-st.subheader("ROBUSTNESS TESTER")
+st.subheader("AI STRATEGY LAB")
 
-st.write("Mercado: BTC — Hyperliquid")
-st.write("Periodos: 30, 60 y 90 días")
-st.write("Temporalidades: 1H y 4H")
-st.write("Capital virtual de referencia: 100 USDT")
+st.write("Mercados: Solana Memecoins + Hyperliquid Perps")
+st.write("Temporalidad: 4H")
+st.write("Histórico: hasta 180 días en perps y hasta 1000 velas en memecoins.")
+st.write("Capital de referencia: 100 USDT")
+st.write("Modo: PAPER — sin órdenes reales")
 
 
 # ------------------------------------------------------------
-# EXECUTE
+# EXECUTE LAB
 # ------------------------------------------------------------
 
 if st.button(
-    "🚀 EJECUTAR ROBUSTNESS TEST",
-    key="at20_robustness_execute_20261229"
+    "🚀 EJECUTAR AI STRATEGY LAB",
+    key="at21_strategy_lab_execute"
 ):
+
+    all_results = []
 
     try:
 
+        # MEMECOINS
         with st.spinner(
-            "Analizando datos históricos..."
+            "Analizando memecoins de Solana..."
         ):
 
-            history = at19_get_history(
-                "BTC",
-                180
+            memes = at9_get_memecoins()
+
+            if (
+                memes is not None
+                and not memes.empty
+                and "Direccion" in memes.columns
+            ):
+
+                meme_candidates = memes.copy()
+
+                if "Liquidez USD" in meme_candidates.columns:
+
+                    meme_candidates["Liquidez USD"] = (
+                        pd.to_numeric(
+                            meme_candidates["Liquidez USD"],
+                            errors="coerce"
+                        )
+                    )
+
+                    meme_candidates = meme_candidates.sort_values(
+                        "Liquidez USD",
+                        ascending=False
+                    )
+
+                meme_candidates = (
+                    meme_candidates.drop_duplicates(
+                        subset=["Direccion"]
+                    )
+                    .head(3)
+                )
+
+                for _, row in meme_candidates.iterrows():
+
+                    name = row.get(
+                        "Nombre",
+                        row["Direccion"]
+                    )
+
+                    token_address = str(
+                        row["Direccion"]
+                    )
+
+                    meme_results = at21_test_memecoin(
+                        name,
+                        token_address
+                    )
+
+                    all_results.extend(
+                        meme_results
+                    )
+
+        # PERPS
+        with st.spinner(
+            "Analizando mercados perpetuos..."
+        ):
+
+            perp_markets = at21_get_perp_markets()
+
+            for market in perp_markets:
+
+                perp_results = at21_test_perp(
+                    market["symbol"]
+                )
+
+                all_results.extend(
+                    perp_results
+                )
+
+        # SAVE
+        if all_results:
+
+            final_results = pd.DataFrame(
+                all_results
             )
 
-            if history is None or history.empty:
+            st.session_state[
+                "at21_strategy_results"
+            ] = final_results
 
-                st.error(
-                    "No se han podido descargar los datos."
-                )
+            st.success(
+                "AI STRATEGY LAB terminado."
+            )
 
-            else:
+        else:
 
-                history_4h = at19_make_4h(history)
-
-                result_1h = at20_run_tests(
-                    history,
-                    "1H"
-                )
-
-                result_4h = at20_run_tests(
-                    history_4h,
-                    "4H"
-                )
-
-                combined = pd.concat(
-                    [result_1h, result_4h],
-                    ignore_index=True
-                )
-
-                if combined.empty:
-
-                    st.warning(
-                        "No se han obtenido resultados válidos."
-                    )
-
-                else:
-
-                    st.session_state[
-                        "at20_robustness_results"
-                    ] = combined
-
-                    st.success(
-                        "Análisis terminado correctamente."
-                    )
+            st.warning(
+                "No se han obtenido suficientes datos históricos. "
+                "Puede deberse a límites de API o falta de velas."
+            )
 
     except Exception as error:
 
         st.error(
-            f"Error general: {error}"
+            f"Error del laboratorio: {error}"
         )
 
 
@@ -6394,15 +6673,15 @@ if st.button(
 # RESULTS
 # ------------------------------------------------------------
 
-if "at20_robustness_results" in st.session_state:
+if "at21_strategy_results" in st.session_state:
 
     results = st.session_state[
-        "at20_robustness_results"
+        "at21_strategy_results"
     ]
 
     st.divider()
 
-    st.subheader("📊 RESULTADOS COMPLETOS")
+    st.subheader("📊 RESULTADOS")
 
     st.dataframe(
         results.round(2),
@@ -6410,12 +6689,7 @@ if "at20_robustness_results" in st.session_state:
         hide_index=True
     )
 
-
-    # --------------------------------------------------------
-    # STRATEGY COMPARISON
-    # --------------------------------------------------------
-
-    st.subheader("🏆 COMPARACIÓN DE ESTRATEGIAS")
+    st.subheader("🏆 MEJORES ESTRATEGIAS")
 
     eligible = results[
         results["Operaciones"] >= 5
@@ -6425,21 +6699,20 @@ if "at20_robustness_results" in st.session_state:
 
         summary = (
             eligible.groupby(
-                ["Temporalidad", "Estrategia"]
+                ["Mercado", "Activo", "Temporalidad", "Estrategia"]
             )
             .agg(
-                Periodos=("Periodo días", "count"),
-                Rentabilidad_media=("Rentabilidad %", "mean"),
-                Diferencia_media=("Diferencia BTC", "mean"),
-                Drawdown_medio=("Drawdown %", "mean"),
-                Operaciones=("Operaciones", "sum")
+                Rentabilidad=("Rentabilidad %", "mean"),
+                Diferencia=("Diferencia benchmark", "mean"),
+                Drawdown=("Drawdown %", "mean"),
+                Operaciones=("Operaciones", "sum"),
+                Win_Rate=("Win Rate %", "mean")
             )
             .reset_index()
-        )
-
-        summary = summary.sort_values(
-            "Diferencia_media",
-            ascending=False
+            .sort_values(
+                "Diferencia",
+                ascending=False
+            )
         )
 
         st.dataframe(
@@ -6451,87 +6724,16 @@ if "at20_robustness_results" in st.session_state:
     else:
 
         st.warning(
-            "No hay suficientes operaciones para evaluar "
-            "la consistencia."
+            "Ninguna estrategia ha alcanzado cinco operaciones. "
+            "No hay evidencia suficiente para seleccionar ganadoras."
         )
-
-
-    # --------------------------------------------------------
-    # FIXED PROFITABILITY CHART
-    # --------------------------------------------------------
-
-    st.subheader("📈 RENTABILIDAD POR PERIODO")
-
-    try:
-
-        chart_data = results.copy()
-
-        chart_data["Serie"] = (
-            chart_data["Temporalidad"].astype(str)
-            + " - "
-            + chart_data["Estrategia"].astype(str)
-        )
-
-        chart_data["Periodo días"] = pd.to_numeric(
-            chart_data["Periodo días"],
-            errors="coerce"
-        )
-
-        chart_data["Rentabilidad %"] = pd.to_numeric(
-            chart_data["Rentabilidad %"],
-            errors="coerce"
-        )
-
-        chart_data = chart_data.dropna(
-            subset=[
-                "Periodo días",
-                "Rentabilidad %",
-                "Serie"
-            ]
-        )
-
-        chart_data = chart_data.pivot_table(
-            index="Periodo días",
-            columns="Serie",
-            values="Rentabilidad %",
-            aggfunc="mean"
-        )
-
-        chart_data = chart_data.sort_index()
-
-        if not chart_data.empty:
-
-            chart_data.columns = [
-                str(column)
-                for column in chart_data.columns
-            ]
-
-            st.line_chart(
-                chart_data,
-                use_container_width=True
-            )
-
-        else:
-
-            st.warning(
-                "No hay datos suficientes para dibujar el gráfico."
-            )
-
-    except Exception as error:
-
-        st.warning(
-            f"Error al generar el gráfico: {error}"
-        )
-
-
-    # --------------------------------------------------------
-    # EXPLANATION
-    # --------------------------------------------------------
 
     st.info(
-        "Las ventanas históricas se solapan y no son "
-        "validaciones independientes. Los resultados "
-        "históricos no garantizan rentabilidad futura."
+        "Los resultados son simulaciones históricas. "
+        "No incluyen necesariamente todos los costes reales, "
+        "funding, slippage variable, impacto de mercado ni "
+        "riesgo de liquidez. Las ventanas y activos también "
+        "pueden tener historiales diferentes."
     )
 
 
@@ -6540,7 +6742,8 @@ if "at20_robustness_results" in st.session_state:
 # ------------------------------------------------------------
 
 st.caption(
-    "AI TRADING TERMINAL 20.0 | "
-    "ROBUSTNESS TESTER | PAPER MODE"
+    "AI TRADING TERMINAL 21.0 | "
+    "AI STRATEGY LAB | PAPER MODE"
 )
+
 
