@@ -6444,19 +6444,18 @@ st.caption(
 
 # ============================================================
 # AI TRADING TERMINAL 20.0
-# ROBUSTNESS TESTER — FIXED
+# ROBUSTNESS TESTER — DUPLICATE KEY FIX
 # BTC / PAPER MODE
 # ============================================================
 
 import streamlit as st
 import pandas as pd
 
-
 AT20_WINDOWS = [30, 60, 90]
 
 
 # ------------------------------------------------------------
-# PREPARE HISTORICAL WINDOWS
+# HISTORICAL WINDOWS
 # ------------------------------------------------------------
 
 def at20_get_window(df, days, timeframe):
@@ -6468,13 +6467,11 @@ def at20_get_window(df, days, timeframe):
 
     required_rows = days * candles_per_day
 
-    window = df.tail(required_rows).copy()
-
-    return window.reset_index(drop=True)
+    return df.tail(required_rows).copy().reset_index(drop=True)
 
 
 # ------------------------------------------------------------
-# RUN ROBUSTNESS TEST
+# ROBUSTNESS TEST
 # ------------------------------------------------------------
 
 def at20_run_tests(df, timeframe):
@@ -6494,9 +6491,7 @@ def at20_run_tests(df, timeframe):
 
         try:
 
-            prepared = at18_prepare_data(
-                window
-            )
+            prepared = at18_prepare_data(window)
 
             for strategy in AT18_STRATEGIES:
 
@@ -6516,26 +6511,16 @@ def at20_run_tests(df, timeframe):
                 results.append({
 
                     "Temporalidad": timeframe,
-
                     "Periodo días": days,
-
                     "Estrategia": str(strategy),
-
                     "Rentabilidad %": result["return"],
-
                     "Buy & Hold %": benchmark["return"],
-
                     "Diferencia BTC": (
-                        result["return"] -
-                        benchmark["return"]
+                        result["return"] - benchmark["return"]
                     ),
-
                     "Operaciones": result["trades"],
-
                     "Win Rate %": result["win_rate"],
-
                     "Drawdown %": result["drawdown"],
-
                     "Profit Factor": result["profit_factor"]
 
                 })
@@ -6543,14 +6528,14 @@ def at20_run_tests(df, timeframe):
         except Exception as error:
 
             st.warning(
-                f"Error en {timeframe}, {days} días: {error}"
+                f"Error {timeframe} / {days} días: {error}"
             )
 
     return pd.DataFrame(results)
 
 
 # ------------------------------------------------------------
-# USER INTERFACE
+# DASHBOARD
 # ------------------------------------------------------------
 
 st.divider()
@@ -6564,15 +6549,16 @@ st.write("Periodos: 30, 60 y 90 días")
 st.write("Temporalidades: 1H y 4H")
 st.write("Capital virtual de referencia: 100 USDT")
 
+# CLAVE NUEVA PARA EVITAR DUPLICADOS
 if st.button(
     "🚀 EJECUTAR ROBUSTNESS TEST",
-    key="at20_run"
+    key="at20_robustness_execute_20261229"
 ):
 
     try:
 
         with st.spinner(
-            "Analizando estrategias y periodos históricos..."
+            "Analizando datos históricos..."
         ):
 
             history = at19_get_history(
@@ -6583,14 +6569,12 @@ if st.button(
             if history is None or history.empty:
 
                 st.error(
-                    "No se han podido descargar los datos históricos."
+                    "No se han podido descargar los datos."
                 )
 
             else:
 
-                history_4h = at19_make_4h(
-                    history
-                )
+                history_4h = at19_make_4h(history)
 
                 result_1h = at20_run_tests(
                     history,
@@ -6610,32 +6594,35 @@ if st.button(
                 if combined.empty:
 
                     st.warning(
-                        "No se han generado resultados. "
-                        "Comprueba los datos históricos."
+                        "No se han obtenido resultados válidos."
                     )
 
                 else:
 
-                    st.session_state["at20_results"] = combined
+                    st.session_state[
+                        "at20_robustness_results"
+                    ] = combined
 
                     st.success(
-                        "Análisis terminado correctamente."
+                        "Análisis terminado."
                     )
 
     except Exception as error:
 
         st.error(
-            f"Error general del análisis: {error}"
+            f"Error general: {error}"
         )
 
 
 # ------------------------------------------------------------
-# DISPLAY RESULTS
+# RESULTS
 # ------------------------------------------------------------
 
-if "at20_results" in st.session_state:
+if "at20_robustness_results" in st.session_state:
 
-    results = st.session_state["at20_results"]
+    results = st.session_state[
+        "at20_robustness_results"
+    ]
 
     st.divider()
 
@@ -6656,27 +6643,17 @@ if "at20_results" in st.session_state:
     if not eligible.empty:
 
         summary = (
-
             eligible.groupby(
                 ["Temporalidad", "Estrategia"]
             )
-
             .agg(
-
                 Periodos=("Periodo días", "count"),
-
                 Rentabilidad_media=("Rentabilidad %", "mean"),
-
                 Diferencia_media=("Diferencia BTC", "mean"),
-
                 Drawdown_medio=("Drawdown %", "mean"),
-
                 Operaciones=("Operaciones", "sum")
-
             )
-
             .reset_index()
-
         )
 
         summary = summary.sort_values(
@@ -6693,31 +6670,24 @@ if "at20_results" in st.session_state:
         st.subheader("📈 RENTABILIDAD POR PERIODO")
 
         chart_data = results.pivot_table(
-
             index="Periodo días",
-
             columns=["Temporalidad", "Estrategia"],
-
             values="Rentabilidad %",
-
             aggfunc="first"
-
         )
 
-        st.line_chart(
-            chart_data
-        )
+        st.line_chart(chart_data)
 
         st.info(
             "Las ventanas históricas se solapan. "
-            "Un buen resultado no garantiza beneficios futuros."
+            "Estos resultados no garantizan rentabilidad futura."
         )
 
     else:
 
         st.warning(
             "No hay suficientes operaciones para evaluar "
-            "la consistencia de las estrategias."
+            "la consistencia."
         )
 
 
@@ -6729,6 +6699,7 @@ st.caption(
     "AI TRADING TERMINAL 20.0 | "
     "ROBUSTNESS TESTER | PAPER MODE"
 )
+
 
 
 
