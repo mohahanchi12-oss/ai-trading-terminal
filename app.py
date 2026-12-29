@@ -4971,6 +4971,736 @@ st.caption(
     "sin garantía de resultados futuros. PAPER MODE."
 )
 
+# ============================================================
+# AI TRADING TERMINAL 18.0
+# MULTI-STRATEGY ENGINE
+# BTC / HYPERLIQUID / PAPER MODE
+# ============================================================
+
+import numpy as np
+import pandas as pd
+import streamlit as st
+
+
+# ------------------------------------------------------------
+# CONFIGURATION
+# ------------------------------------------------------------
+
+AT18_CAPITAL = 100.0
+AT18_TRADE_SIZE = 25.0
+
+AT18_STOP = 0.025
+AT18_TAKE = 0.05
+
+AT18_FEE = 0.0005
+AT18_SLIPPAGE = 0.0005
+
+AT18_MIN_TRADES = 5
+
+
+# ------------------------------------------------------------
+# INDICATORS
+# ------------------------------------------------------------
+
+def at18_prepare_data(df):
+
+    data = df.copy()
+
+    for col in ["o", "h", "l", "c"]:
+        data[col] = pd.to_numeric(
+            data[col], errors="coerce"
+        )
+
+    if "v" not in data.columns:
+        data["v"] = 0.0
+
+    data["v"] = pd.to_numeric(
+        data["v"], errors="coerce"
+    ).fillna(0)
+
+    data = data.dropna(
+        subset=["o", "h", "l", "c"]
+    ).reset_index(drop=True)
+
+    # Trend
+    data["EMA20"] = data["c"].ewm(
+        span=20, adjust=False
+    ).mean()
+
+    data["EMA50"] = data["c"].ewm(
+        span=50, adjust=False
+    ).mean()
+
+    data["EMA200"] = data["c"].ewm(
+        span=200, adjust=False
+    ).mean()
+
+    # RSI
+    delta = data["c"].diff()
+
+    gain = delta.clip(lower=0)
+    loss = -delta.clip(upper=0)
+
+    avg_gain = gain.rolling(14).mean()
+    avg_loss = loss.rolling(14).mean()
+
+    rs = avg_gain / avg_loss.replace(0, np.nan)
+
+    data["RSI"] = 100 - (100 / (1 + rs))
+
+    # Momentum
+    data["ROC12"] = (
+        data["c"] / data["c"].shift(12) - 1
+    ) * 100
+
+    # Volume
+    data["VOL_SMA"] = data["v"].rolling(20).mean()
+
+    # Breakout levels: previous 20 candles only
+    data["HIGH20"] = (
+        data["h"].rolling(20).max().shift(1)
+    )
+
+    data["LOW20"] = (
+        data["l"].rolling(20).min().shift(1)
+    )
+
+    # Bollinger Bands
+    data["BB_MID"] = data["c"].rolling(20).mean()
+
+    data["BB_STD"] = data["c"].rolling(20).std()
+
+    data["BB_UPPER"] = (
+        data["BB_MID"] + 2 * data["BB_STD"]
+    )
+
+    data["BB_LOWER"] = (
+        data["BB_MID"] - 2 * data["BB_STD"]
+    )
+
+    return data
+
+
+# ------------------------------------------------------------
+# STRATEGY SIGNALS
+# ------------------------------------------------------------
+
+def at18_get_signal(row, strategy):
+
+    close = row["c"]
+    rsi = row["RSI"]
+
+    if pd.isna(rsi):
+        return 0
+
+    # 1. TREND FOLLOWING
+    if strategy == "TREND FOLLOWING":
+
+        if (
+            close > row["EMA200"]
+            and row["EMA20"] > row["EMA50"]
+            and close > row["EMA20"]
+            and 45 <= rsi <= 68
+        ):
+            return 1
+
+        if (
+            close < row["EMA200"]
+            and row["EMA20"] < row["EMA50"]
+            and close < row["EMA20"]
+            and 32 <= rsi <= 55
+        ):
+            return -1
+
+    # 2. BREAKOUT
+    elif strategy == "BREAKOUT":
+
+        if (
+            not pd.isna(row["HIGH20"])
+            and close > row["HIGH20"]
+        ):
+            return 1
+
+        if (
+            not pd.isna(row["LOW20"])
+            and close < row["LOW20"]
+        ):
+            return -1
+
+    # 3. MOMENTUM
+    elif strategy == "MOMENTUM":
+
+        if (
+            row["ROC12"] > 1.0
+            and row["v"] > row["VOL_SMA"] * 1.1
+        ):
+            return 1
+
+        if (
+            row["ROC12"] < -1.0
+            and row["v"] > row["VOL_SMA"] * 1.1
+        ):
+            return -1
+
+    # 4. MEAN REVERSION
+    elif strategy == "MEAN REVERSION":
+
+        if (
+            close < row["BB_LOWER"]
+            and rsi < 30
+        ):
+            return 1
+
+        if (
+            close > row["BB_UPPER"]
+            and rsi > 70
+        ):
+            return -1
+
+    return 0
+
+
+# ------------------------------------------------------------
+# BACKTEST ENGINE
+# ------------------------------------------------------------
+
+def at18_backtest(data, strategy, start_index, end_index):
+
+    cash = AT18_CAPITAL
+    position = None
+
+    trades = []
+    equity_points = []
+
+    for i in range(start_index + 1, end_index):
+
+        row = data.iloc[i]
+        previous = data.iloc[i - 1]
+
+        open_price = float(row["o"])
+        high = float(row["h"])
+        low = float(row["l"])
+        close = float(row["c"])
+
+        previous_signal = at18_get_signal(
+            previous, strategy
+        )
+
+        closed_this_bar = False
+
+        # ----------------------------------------------------
+        # EXIT
+        # ----------------------------------------------------
+
+        if position is not None:
+
+            entry = position["entry"]
+            direction = position["direction"]
+
+            if direction == "LONG":
+
+                stop_price = entry * (1 - AT18_STOP)
+                take_price = entry * (1 + AT18_TAKE)
+
+                stop_hit = low <= stop_price
+                take_hit = high >= take_price
+
+            else:
+
+                stop_price = entry * (1 + AT18_STOP)
+                take_price = entry * (1 - AT18_TAKE)
+
+                stop_hit = high >= stop_price
+                take_hit = low <= take_price
+
+            exit_price = None
+            reason = None
+
+            # Conservative: stop wins if both touched.
+            if stop_hit:
+
+                exit_price = stop_price
+                reason = "STOP LOSS"
+
+            elif take_hit:
+
+                exit_price = take_price
+                reason = "TAKE PROFIT"
+
+            elif (
+                previous_signal != 0
+                and previous_signal != position["signal"]
+            ):
+
+                exit_price = open_price
+                reason = "SIGNAL REVERSAL"
+
+            if exit_price is not None:
+
+                # Adverse slippage on exit
+                if direction == "LONG":
+                    execution_exit = (
+                        exit_price * (1 - AT18_SLIPPAGE)
+                    )
+                else:
+                    execution_exit = (
+                        exit_price * (1 + AT18_SLIPPAGE)
+                    )
+
+                factor = (
+                    1 if direction == "LONG" else -1
+                )
+
+                gross_pct = (
+                    (execution_exit - entry) / entry
+                ) * factor
+
+                entry_fee = AT18_TRADE_SIZE * AT18_FEE
+
+                exit_fee = (
+                    AT18_TRADE_SIZE
+                    * (execution_exit / entry)
+                    * AT18_FEE
+                )
+
+                pnl = (
+                    AT18_TRADE_SIZE * gross_pct
+                    - entry_fee
+                    - exit_fee
+                )
+
+                cash += AT18_TRADE_SIZE + pnl
+
+                trades.append({
+                    "Estrategia": strategy,
+                    "Dirección": direction,
+                    "Entrada": entry,
+                    "Salida": execution_exit,
+                    "PNL USDT": pnl,
+                    "Resultado %": gross_pct * 100,
+                    "Motivo": reason,
+                    "Fecha": row["Fecha"]
+                })
+
+                position = None
+                closed_this_bar = True
+
+        # ----------------------------------------------------
+        # ENTRY
+        # ----------------------------------------------------
+
+        if (
+            position is None
+            and not closed_this_bar
+            and previous_signal != 0
+            and cash >= AT18_TRADE_SIZE
+        ):
+
+            direction = (
+                "LONG" if previous_signal == 1
+                else "SHORT"
+            )
+
+            # Adverse slippage on entry
+            if direction == "LONG":
+                execution_entry = (
+                    open_price * (1 + AT18_SLIPPAGE)
+                )
+            else:
+                execution_entry = (
+                    open_price * (1 - AT18_SLIPPAGE)
+                )
+
+            cash -= AT18_TRADE_SIZE
+
+            position = {
+                "direction": direction,
+                "entry": execution_entry,
+                "signal": previous_signal
+            }
+
+        # ----------------------------------------------------
+        # MARK TO MARKET
+        # ----------------------------------------------------
+
+        reserved = 0.0
+        unrealized = 0.0
+
+        if position is not None:
+
+            factor = (
+                1 if position["direction"] == "LONG"
+                else -1
+            )
+
+            gross_pct = (
+                (close - position["entry"])
+                / position["entry"]
+            ) * factor
+
+            unrealized = (
+                AT18_TRADE_SIZE * gross_pct
+                - AT18_TRADE_SIZE * AT18_FEE
+            )
+
+            reserved = AT18_TRADE_SIZE
+
+        equity = cash + reserved + unrealized
+
+        equity_points.append({
+            "Fecha": row["Fecha"],
+            "Capital": equity
+        })
+
+    # --------------------------------------------------------
+    # FINAL CLOSE
+    # --------------------------------------------------------
+
+    if position is not None:
+
+        entry = position["entry"]
+        direction = position["direction"]
+
+        raw_exit = float(data.iloc[end_index - 1]["c"])
+
+        if direction == "LONG":
+            execution_exit = raw_exit * (1 - AT18_SLIPPAGE)
+        else:
+            execution_exit = raw_exit * (1 + AT18_SLIPPAGE)
+
+        factor = 1 if direction == "LONG" else -1
+
+        gross_pct = (
+            (execution_exit - entry) / entry
+        ) * factor
+
+        entry_fee = AT18_TRADE_SIZE * AT18_FEE
+
+        exit_fee = (
+            AT18_TRADE_SIZE
+            * (execution_exit / entry)
+            * AT18_FEE
+        )
+
+        pnl = (
+            AT18_TRADE_SIZE * gross_pct
+            - entry_fee
+            - exit_fee
+        )
+
+        cash += AT18_TRADE_SIZE + pnl
+
+        trades.append({
+            "Estrategia": strategy,
+            "Dirección": direction,
+            "Entrada": entry,
+            "Salida": execution_exit,
+            "PNL USDT": pnl,
+            "Resultado %": gross_pct * 100,
+            "Motivo": "CIERRE FINAL",
+            "Fecha": data.iloc[end_index - 1]["Fecha"]
+        })
+
+        equity_points.append({
+            "Fecha": data.iloc[end_index - 1]["Fecha"],
+            "Capital": cash
+        })
+
+    # --------------------------------------------------------
+    # METRICS
+    # --------------------------------------------------------
+
+    trades_df = pd.DataFrame(trades)
+    equity_df = pd.DataFrame(equity_points)
+
+    if len(trades_df):
+
+        wins = trades_df[
+            trades_df["PNL USDT"] > 0
+        ]
+
+        losses = trades_df[
+            trades_df["PNL USDT"] < 0
+        ]
+
+        win_rate = (
+            len(wins) / len(trades_df)
+        ) * 100
+
+        total_pnl = float(
+            trades_df["PNL USDT"].sum()
+        )
+
+        gross_profit = float(
+            wins["PNL USDT"].sum()
+        )
+
+        gross_loss = abs(float(
+            losses["PNL USDT"].sum()
+        ))
+
+        profit_factor = (
+            gross_profit / gross_loss
+            if gross_loss > 0 else None
+        )
+
+    else:
+
+        win_rate = 0.0
+        total_pnl = 0.0
+        profit_factor = None
+
+    if len(equity_df):
+
+        peaks = equity_df["Capital"].cummax()
+
+        drawdowns = (
+            (peaks - equity_df["Capital"]) / peaks
+        ) * 100
+
+        max_drawdown = float(drawdowns.max())
+
+    else:
+
+        max_drawdown = 0.0
+
+    return {
+        "capital": cash,
+        "pnl": total_pnl,
+        "return": (cash / AT18_CAPITAL - 1) * 100,
+        "trades": len(trades_df),
+        "win_rate": win_rate,
+        "drawdown": max_drawdown,
+        "profit_factor": profit_factor,
+        "history": trades_df,
+        "equity": equity_df
+    }
+
+
+# ------------------------------------------------------------
+# RUN ALL STRATEGIES
+# ------------------------------------------------------------
+
+AT18_STRATEGIES = [
+    "TREND FOLLOWING",
+    "BREAKOUT",
+    "MOMENTUM",
+    "MEAN REVERSION"
+]
+
+
+st.divider()
+
+st.header("⚡ AI TRADING TERMINAL 18.0")
+st.subheader("MULTI-STRATEGY ENGINE")
+
+st.write("Mercado: BTC")
+st.write("Periodo: últimos 30 días")
+st.write("Temporalidad: 1 hora")
+st.write("Capital por prueba: 100 USDT")
+st.write("Tamaño por operación: 25 USDT")
+st.write("Stop Loss: 2,5%")
+st.write("Take Profit: 5%")
+st.write("Comisión y slippage incluidos en la simulación.")
+
+if st.button(
+    "🚀 ANALIZAR LAS 4 ESTRATEGIAS",
+    key="at18_run"
+):
+
+    try:
+
+        with st.spinner(
+            "Descargando BTC y evaluando las cuatro estrategias..."
+        ):
+
+            historical = at16_get_candles("BTC", 30)
+
+            if historical.empty or len(historical) < 300:
+
+                st.error(
+                    "No hay suficientes velas para evaluar las estrategias."
+                )
+
+            else:
+
+                prepared = at18_prepare_data(historical)
+
+                split = int(len(prepared) * 0.70)
+
+                results = {}
+
+                for strategy in AT18_STRATEGIES:
+
+                    train = at18_backtest(
+                        prepared,
+                        strategy,
+                        200,
+                        split
+                    )
+
+                    validation = at18_backtest(
+                        prepared,
+                        strategy,
+                        split,
+                        len(prepared)
+                    )
+
+                    results[strategy] = {
+                        "train": train,
+                        "validation": validation
+                    }
+
+                st.session_state["at18_results"] = results
+
+                st.success(
+                    "Evaluación terminada."
+                )
+
+    except Exception as error:
+
+        st.error(
+            f"Error en el motor 18.0: {error}"
+        )
+
+
+# ------------------------------------------------------------
+# RESULTS
+# ------------------------------------------------------------
+
+if "at18_results" in st.session_state:
+
+    results = st.session_state["at18_results"]
+
+    st.subheader("📊 ENTRENAMIENTO — 70%")
+
+    train_rows = []
+
+    for strategy, result in results.items():
+
+        r = result["train"]
+
+        train_rows.append({
+            "Estrategia": strategy,
+            "Capital final": round(r["capital"], 2),
+            "Rentabilidad %": round(r["return"], 2),
+            "Operaciones": r["trades"],
+            "Win Rate %": round(r["win_rate"], 1),
+            "Drawdown %": round(r["drawdown"], 2),
+            "Profit Factor": (
+                round(r["profit_factor"], 2)
+                if r["profit_factor"] is not None
+                else "N/D"
+            )
+        })
+
+    st.dataframe(
+        pd.DataFrame(train_rows),
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.subheader("🧪 VALIDACIÓN — 30%")
+
+    validation_rows = []
+
+    for strategy, result in results.items():
+
+        r = result["validation"]
+
+        validation_rows.append({
+            "Estrategia": strategy,
+            "Capital final": round(r["capital"], 2),
+            "Rentabilidad %": round(r["return"], 2),
+            "Operaciones": r["trades"],
+            "Win Rate %": round(r["win_rate"], 1),
+            "Drawdown %": round(r["drawdown"], 2),
+            "Profit Factor": (
+                round(r["profit_factor"], 2)
+                if r["profit_factor"] is not None
+                else "N/D"
+            )
+        })
+
+    validation_df = pd.DataFrame(validation_rows)
+
+    st.dataframe(
+        validation_df,
+        use_container_width=True,
+        hide_index=True
+    )
+
+    # --------------------------------------------------------
+    # BEST VALIDATION RESULT
+    # --------------------------------------------------------
+
+    eligible = [
+        strategy
+        for strategy, result in results.items()
+        if result["validation"]["trades"] >= AT18_MIN_TRADES
+    ]
+
+    if eligible:
+
+        best = max(
+            eligible,
+            key=lambda strategy: (
+                results[strategy]["validation"]["return"]
+            )
+        )
+
+        best_result = results[best]["validation"]
+
+        st.subheader("🏆 MEJOR RESULTADO EN VALIDACIÓN")
+
+        st.write(f"**Estrategia:** {best}")
+
+        st.metric(
+            "Rentabilidad de validación",
+            f"{best_result['return']:+.2f}%"
+        )
+
+        st.metric(
+            "Operaciones",
+            best_result["trades"]
+        )
+
+        st.caption(
+            "La mejor estrategia se selecciona por rentabilidad "
+            "en validación solo para comparar. No significa que "
+            "esté demostrada ni que vaya a ser rentable."
+        )
+
+        st.subheader("📈 Curva de validación")
+
+        if not best_result["equity"].empty:
+
+            st.line_chart(
+                best_result["equity"].set_index("Fecha")["Capital"]
+            )
+
+        st.subheader("📜 Operaciones de la estrategia")
+
+        if not best_result["history"].empty:
+
+            st.dataframe(
+                best_result["history"],
+                use_container_width=True,
+                hide_index=True
+            )
+
+    else:
+
+        st.warning(
+            "Ninguna estrategia alcanza el mínimo de "
+            "operaciones para una comparación razonable."
+        )
+
+st.caption(
+    "AI TRADING TERMINAL 18.0 | PAPER MODE | "
+    "Backtest experimental, sin órdenes reales."
+)
+
 
 
 
