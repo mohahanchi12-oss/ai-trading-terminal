@@ -3895,7 +3895,7 @@ st.caption(
 )
 
 # ============================================================
-# AI TRADING TERMINAL 16.0 — BACKTEST PRO
+# AI TRADING TERMINAL 16.0 — BACKTEST PRO FIXED
 # HYPERLIQUID PERPETUALS / PAPER RESEARCH
 # ============================================================
 
@@ -3904,22 +3904,24 @@ import pandas as pd
 import requests
 import time
 
-st.divider()
-st.header("🧪 AI TRADING TERMINAL 16.0")
-st.subheader("BACKTEST PRO — HISTORICAL STRATEGY TEST")
-
 AT16_URL = "https://api.hyperliquid.xyz/info"
+
 AT16_CAPITAL = 100.0
 AT16_TRADE_SIZE = 25.0
 AT16_STOP = 0.03
 AT16_TAKE = 0.06
-AT16_FEE = 0.0005  # 0.05% por lado
+AT16_FEE = 0.0005
 AT16_DAYS = 30
 
 
+# ------------------------------------------------------------
+# HISTORICAL DATA
+# ------------------------------------------------------------
+
 def at16_get_candles(coin, days=30):
+
     end_time = int(time.time() * 1000)
-    start_time = end_time - days * 24 * 60 * 60 * 1000
+    start_time = end_time - days * 86400000
 
     payload = {
         "type": "candleSnapshot",
@@ -3934,8 +3936,9 @@ def at16_get_candles(coin, days=30):
     response = requests.post(
         AT16_URL,
         json=payload,
-        timeout=25
+        timeout=30
     )
+
     response.raise_for_status()
 
     data = response.json()
@@ -3950,31 +3953,43 @@ def at16_get_candles(coin, days=30):
     if not all(col in df.columns for col in required):
         return pd.DataFrame()
 
-    for col in ["t", "o", "h", "l", "c"]:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
+    for col in required:
+        df[col] = pd.to_numeric(
+            df[col], errors="coerce"
+        )
 
     df = df.dropna(subset=required)
-    df = df.sort_values("t").drop_duplicates("t")
+    df = df.sort_values("t")
+    df = df.drop_duplicates("t")
 
     df["Fecha"] = pd.to_datetime(
-        df["t"], unit="ms", utc=True
+        df["t"],
+        unit="ms",
+        utc=True
     )
 
     return df.reset_index(drop=True)
 
 
+# ------------------------------------------------------------
+# BACKTEST ENGINE
+# ------------------------------------------------------------
+
 def at16_backtest(df, coin):
+
     if df.empty or len(df) < 60:
         return None
 
     data = df.copy()
 
     data["EMA20"] = data["c"].ewm(
-        span=20, adjust=False
+        span=20,
+        adjust=False
     ).mean()
 
     data["EMA50"] = data["c"].ewm(
-        span=50, adjust=False
+        span=50,
+        adjust=False
     ).mean()
 
     data["Cruce"] = 0
@@ -3993,10 +4008,12 @@ def at16_backtest(df, coin):
 
     cash = AT16_CAPITAL
     position = None
+
     trades = []
-    equity_curve = [AT16_CAPITAL]
+    equity_curve = []
 
     for i in range(51, len(data)):
+
         row = data.iloc[i]
         previous = data.iloc[i - 1]
 
@@ -4005,12 +4022,17 @@ def at16_backtest(df, coin):
         low = float(row["l"])
         close = float(row["c"])
 
-        # COMPROBAR STOP LOSS Y TAKE PROFIT
+        # ----------------------------------------------------
+        # CHECK EXISTING POSITION
+        # ----------------------------------------------------
+
         if position is not None:
+
             entry = position["entry"]
             direction = position["direction"]
 
             if direction == "LONG":
+
                 stop_price = entry * (1 - AT16_STOP)
                 take_price = entry * (1 + AT16_TAKE)
 
@@ -4018,6 +4040,7 @@ def at16_backtest(df, coin):
                 take_hit = high >= take_price
 
             else:
+
                 stop_price = entry * (1 + AT16_STOP)
                 take_price = entry * (1 - AT16_TAKE)
 
@@ -4027,17 +4050,21 @@ def at16_backtest(df, coin):
             exit_price = None
             reason = None
 
-            # Si SL y TP tocan la misma vela,
-            # se asume primero el STOP LOSS.
+            # Conservative assumption:
+            # SL is considered first if both are touched.
+
             if stop_hit:
+
                 exit_price = stop_price
                 reason = "STOP LOSS"
 
             elif take_hit:
+
                 exit_price = take_price
                 reason = "TAKE PROFIT"
 
             if exit_price is not None:
+
                 direction_factor = (
                     1 if direction == "LONG" else -1
                 )
@@ -4046,7 +4073,10 @@ def at16_backtest(df, coin):
                     (exit_price - entry) / entry
                 ) * direction_factor
 
-                entry_fee = AT16_TRADE_SIZE * AT16_FEE
+                entry_fee = (
+                    AT16_TRADE_SIZE * AT16_FEE
+                )
+
                 exit_fee = (
                     AT16_TRADE_SIZE *
                     (exit_price / entry) *
@@ -4059,6 +4089,7 @@ def at16_backtest(df, coin):
                     - exit_fee
                 )
 
+                # RETURN RESERVED CAPITAL + NET PNL
                 cash += AT16_TRADE_SIZE + pnl
 
                 trades.append({
@@ -4072,42 +4103,87 @@ def at16_backtest(df, coin):
                     "Fecha": row["Fecha"]
                 })
 
-                equity_curve.append(cash)
                 position = None
 
-        # ENTRADA: SEÑAL DE LA VELA ANTERIOR,
-        # EJECUTADA AL OPEN DE LA VELA ACTUAL.
-        if position is None and int(previous["Cruce"]) != 0:
+        # ----------------------------------------------------
+        # NEW ENTRY
+        # ----------------------------------------------------
+
+        if (
+            position is None
+            and int(previous["Cruce"]) != 0
+            and cash >= AT16_TRADE_SIZE
+        ):
+
             direction = (
-                "LONG" if int(previous["Cruce"]) == 1
+                "LONG"
+                if int(previous["Cruce"]) == 1
                 else "SHORT"
             )
 
-            if cash >= AT16_TRADE_SIZE:
-                position = {
-                    "direction": direction,
-                    "entry": open_price
-                }
+            # RESERVE CAPITAL WHEN OPENING
+            cash -= AT16_TRADE_SIZE
 
-        # NO SE ABREN MÁS OPERACIONES SI NO HAY CAPITAL
+            position = {
+                "direction": direction,
+                "entry": open_price
+            }
 
-    # CERRAR POSICIÓN FINAL AL ÚLTIMO CIERRE DISPONIBLE
+        # EQUITY = CASH + RESERVED CAPITAL + UNREALIZED PNL
+        unrealized = 0.0
+
+        if position is not None:
+
+            direction_factor = (
+                1 if position["direction"] == "LONG"
+                else -1
+            )
+
+            gross_pct = (
+                (close - position["entry"])
+                / position["entry"]
+            ) * direction_factor
+
+            unrealized = (
+                AT16_TRADE_SIZE * gross_pct
+                - AT16_TRADE_SIZE * AT16_FEE
+            )
+
+        current_equity = (
+            cash
+            + (
+                AT16_TRADE_SIZE
+                if position is not None else 0
+            )
+            + unrealized
+        )
+
+        equity_curve.append({
+            "Fecha": row["Fecha"],
+            "Capital": current_equity
+        })
+
+    # --------------------------------------------------------
+    # CLOSE FINAL POSITION
+    # --------------------------------------------------------
+
     if position is not None:
+
         entry = position["entry"]
         direction = position["direction"]
+
+        exit_price = float(data.iloc[-1]["c"])
 
         direction_factor = (
             1 if direction == "LONG" else -1
         )
 
         gross_pct = (
-            (float(data.iloc[-1]["c"]) - entry)
-            / entry
+            (exit_price - entry) / entry
         ) * direction_factor
 
-        exit_price = float(data.iloc[-1]["c"])
-
         entry_fee = AT16_TRADE_SIZE * AT16_FEE
+
         exit_fee = (
             AT16_TRADE_SIZE *
             (exit_price / entry) *
@@ -4133,16 +4209,23 @@ def at16_backtest(df, coin):
             "Fecha": data.iloc[-1]["Fecha"]
         })
 
-        equity_curve.append(cash)
+        position = None
+
+        equity_curve.append({
+            "Fecha": data.iloc[-1]["Fecha"],
+            "Capital": cash
+        })
+
+    # --------------------------------------------------------
+    # STATISTICS
+    # --------------------------------------------------------
 
     trades_df = pd.DataFrame(trades)
 
-    if trades_df.empty:
-        win_rate = 0.0
-        total_pnl = 0.0
-        max_drawdown = 0.0
-        profit_factor = None
-    else:
+    equity_df = pd.DataFrame(equity_curve)
+
+    if not trades_df.empty:
+
         wins = trades_df[
             trades_df["Resultado USDT"] > 0
         ]
@@ -4151,21 +4234,47 @@ def at16_backtest(df, coin):
             trades_df["Resultado USDT"] < 0
         ]
 
-        win_rate = len(wins) / len(trades_df) * 100
-        total_pnl = trades_df["Resultado USDT"].sum()
+        win_rate = (
+            len(wins) / len(trades_df)
+        ) * 100
 
-        gross_profit = wins["Resultado USDT"].sum()
-        gross_loss = abs(losses["Resultado USDT"].sum())
+        total_pnl = float(
+            trades_df["Resultado USDT"].sum()
+        )
+
+        gross_profit = float(
+            wins["Resultado USDT"].sum()
+        )
+
+        gross_loss = abs(float(
+            losses["Resultado USDT"].sum()
+        ))
 
         profit_factor = (
             gross_profit / gross_loss
             if gross_loss > 0 else None
         )
 
-        curve = pd.Series(equity_curve)
-        peaks = curve.cummax()
-        drawdowns = (peaks - curve) / peaks * 100
+    else:
+
+        win_rate = 0.0
+        total_pnl = 0.0
+        profit_factor = None
+
+    if not equity_df.empty:
+
+        peaks = equity_df["Capital"].cummax()
+
+        drawdowns = (
+            (peaks - equity_df["Capital"])
+            / peaks
+        ) * 100
+
         max_drawdown = float(drawdowns.max())
+
+    else:
+
+        max_drawdown = 0.0
 
     return {
         "mercado": coin,
@@ -4179,17 +4288,27 @@ def at16_backtest(df, coin):
         "drawdown": max_drawdown,
         "profit_factor": profit_factor,
         "trades": trades_df,
-        "equity": equity_curve
+        "equity": equity_df
     }
 
 
 # ------------------------------------------------------------
-# SELECCIÓN DE MERCADO
+# USER INTERFACE
 # ------------------------------------------------------------
+
+st.divider()
+
+st.header("🧪 AI TRADING TERMINAL 16.0")
+st.subheader("BACKTEST PRO — FIXED ENGINE")
 
 at16_markets = []
 
-if isinstance(at12_perps, pd.DataFrame) and not at12_perps.empty:
+if (
+    isinstance(at12_perps, pd.DataFrame)
+    and not at12_perps.empty
+    and "Mercado" in at12_perps.columns
+):
+
     at16_markets = sorted(
         at12_perps["Mercado"]
         .dropna()
@@ -4199,101 +4318,113 @@ if isinstance(at12_perps, pd.DataFrame) and not at12_perps.empty:
     )
 
 if not at16_markets:
+
     st.warning(
-        "No se han encontrado mercados de Hyperliquid. "
-        "Comprueba que el radar de perps está funcionando."
-    )
-else:
-    at16_coin = st.selectbox(
-        "Selecciona el mercado para probar",
-        at16_markets,
-        key="at16_coin"
+        "No se han encontrado mercados de Hyperliquid."
     )
 
-    st.write("### Configuración")
-    st.write("Periodo: últimos 30 días")
+else:
+
+    at16_coin = st.selectbox(
+        "Selecciona mercado",
+        at16_markets,
+        key="at16_coin_fixed"
+    )
+
+    st.write("Periodo: 30 días")
     st.write("Velas: 1 hora")
-    st.write("Capital inicial: 100 USDT")
-    st.write("Inversión por operación: 25 USDT")
-    st.write("Comisión simulada: 0,05% por lado")
+    st.write("Capital: 100 USDT")
+    st.write("Tamaño: 25 USDT")
+    st.write("Stop Loss: -3%")
+    st.write("Take Profit: +6%")
+    st.write("Comisión: 0,05% por lado")
 
     if st.button(
-        "🚀 EJECUTAR BACKTEST DE 30 DÍAS",
-        key="at16_run"
+        "🚀 EJECUTAR BACKTEST CORREGIDO",
+        key="at16_run_fixed"
     ):
+
         try:
+
             with st.spinner(
-                f"Descargando histórico de {at16_coin}..."
+                "Descargando histórico y calculando..."
             ):
-                at16_data = at16_get_candles(
+
+                historical = at16_get_candles(
                     at16_coin,
                     AT16_DAYS
                 )
 
-            if at16_data.empty:
-                st.error("No se han recibido velas históricas.")
-            else:
-                at16_result = at16_backtest(
-                    at16_data,
+                result = at16_backtest(
+                    historical,
                     at16_coin
                 )
 
-                if at16_result is None:
-                    st.error(
-                        "No hay suficientes velas para realizar el test."
-                    )
-                else:
-                    st.session_state["at16_last_result"] = at16_result
-                    st.session_state["at16_last_coin"] = at16_coin
-                    st.success("Backtest terminado.")
+            if result is None:
+
+                st.error(
+                    "No hay suficientes datos históricos."
+                )
+
+            else:
+
+                st.session_state["at16_fixed_result"] = result
+
+                st.success(
+                    "Backtest corregido terminado."
+                )
 
         except Exception as error:
-            st.error(f"Error en el backtest: {error}")
+
+            st.error(
+                f"Error en el backtest: {error}"
+            )
 
 
 # ------------------------------------------------------------
-# RESULTADOS
+# RESULTS
 # ------------------------------------------------------------
 
-if "at16_last_result" in st.session_state:
+if "at16_fixed_result" in st.session_state:
 
-    result = st.session_state["at16_last_result"]
+    result = st.session_state["at16_fixed_result"]
 
     st.divider()
+
     st.subheader(
         f"📊 RESULTADOS — {result['mercado']}"
     )
 
-    r1, r2, r3 = st.columns(3)
+    a, b, c = st.columns(3)
 
-    r1.metric(
+    a.metric(
         "Capital final",
         f"{result['capital_final']:.2f} USDT"
     )
 
-    r2.metric(
+    b.metric(
         "Rentabilidad",
         f"{result['rentabilidad']:+.2f}%"
     )
 
-    r3.metric(
-        "Beneficio",
+    c.metric(
+        "Beneficio neto",
         f"{result['pnl']:+.2f} USDT"
     )
 
-    r4, r5, r6 = st.columns(3)
+    d, e, f = st.columns(3)
 
-    r4.metric(
+    d.metric(
         "Operaciones",
         result["operaciones"]
     )
 
-    r5.metric(
+    e.metric(
         "Win Rate",
         f"{result['win_rate']:.1f}%"
     )
 
-    r6.metric(
+    f.metric(
         "Drawdown máximo",
         f"{result['drawdown']:.2f}%"
     )
@@ -4307,33 +4438,35 @@ if "at16_last_result" in st.session_state:
         )
     )
 
-    st.write("### 📈 Evolución del capital")
+    st.write("### 📈 Curva de capital")
 
-    equity_df = pd.DataFrame({
-        "Operación": range(len(result["equity"])),
-        "Capital": result["equity"]
-    })
+    if not result["equity"].empty:
 
-    st.line_chart(
-        equity_df.set_index("Operación")
-    )
+        st.line_chart(
+            result["equity"].set_index("Fecha")["Capital"]
+        )
 
-    st.write("### 📜 Operaciones del backtest")
+    st.write("### 📜 Operaciones")
 
     if not result["trades"].empty:
+
         st.dataframe(
             result["trades"],
             use_container_width=True,
             hide_index=True
         )
+
     else:
-        st.info("No se han generado operaciones.")
+
+        st.info(
+            "No se han generado operaciones."
+        )
 
 st.caption(
-    "16.0 BACKTEST PRO | Datos históricos Hyperliquid | "
-    "Simulación sin órdenes reales. No incluye funding, "
-    "slippage ni liquidaciones."
+    "AI TRADING TERMINAL 16.0 FIXED | "
+    "PAPER MODE | Sin órdenes reales."
 )
+
 
 
 
