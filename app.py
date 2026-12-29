@@ -7168,7 +7168,6 @@ import time
 
 AT22_INITIAL_CAPITAL = 100.0
 AT22_TRADE_SIZE = 25.0
-AT22_MAX_TRADES = 2
 
 AT22_COSTS = {
     "MEMECOIN": {
@@ -7186,13 +7185,13 @@ AT22_COSTS = {
 }
 
 
-# ------------------------------------------------------------
-# 1. PREPARAR DATOS 1M + FILTRO DE TENDENCIA 5M
-# ------------------------------------------------------------
+# ============================================================
+# 1. DATA PREPARATION
+# ============================================================
 
 def at22_prepare_data(raw):
 
-    if raw is None or len(raw) < 150:
+    if raw is None or len(raw) < 300:
         return pd.DataFrame()
 
     df = raw.copy()
@@ -7203,14 +7202,18 @@ def at22_prepare_data(raw):
         return pd.DataFrame()
 
     for col in required:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
+        df[col] = pd.to_numeric(
+            df[col], errors="coerce"
+        )
 
     df = df.dropna(subset=required)
     df = df.sort_values("t")
     df = df.drop_duplicates(subset=["t"])
-    df = df.reset_index(drop=True)
 
-    # Gecko puede entregar segundos y Hyperliquid milisegundos.
+    if len(df) < 300:
+        return pd.DataFrame()
+
+    # Convertir timestamps a segundos.
     if df["t"].median() > 1_000_000_000_000:
         df["t"] = df["t"] / 1000
 
@@ -7220,9 +7223,14 @@ def at22_prepare_data(raw):
 
     df = df.set_index("datetime")
 
-    # Indicadores de 1 minuto.
-    df["ema9"] = df["c"].ewm(span=9, adjust=False).mean()
-    df["ema21"] = df["c"].ewm(span=21, adjust=False).mean()
+    # Indicadores 1 minuto.
+    df["ema9"] = df["c"].ewm(
+        span=9, adjust=False
+    ).mean()
+
+    df["ema21"] = df["c"].ewm(
+        span=21, adjust=False
+    ).mean()
 
     delta = df["c"].diff()
 
@@ -7244,11 +7252,16 @@ def at22_prepare_data(raw):
     df["vol_avg"] = df["v"].rolling(20).mean()
 
     df["vol_ratio"] = (
-        df["v"] / df["vol_avg"].replace(0, np.nan)
+        df["v"] /
+        df["vol_avg"].replace(0, np.nan)
     )
 
-    # Velas de 5 minutos.
-    five = df.resample("5min").agg({
+    # Construir velas 5 minutos.
+    five = df.resample(
+        "5min",
+        label="left",
+        closed="left"
+    ).agg({
         "o": "first",
         "h": "max",
         "l": "min",
@@ -7264,15 +7277,18 @@ def at22_prepare_data(raw):
         span=50, adjust=False
     ).mean()
 
-    five = five[["c", "ema21_5m", "ema50_5m"]]
-
-    five = five.rename(columns={
+    five = five[[
+        "c",
+        "ema21_5m",
+        "ema50_5m"
+    ]].rename(columns={
         "c": "close_5m"
     })
 
-    # Solo utiliza la última vela de 5m ya cerrada.
-    five = five.reset_index()
+    # Una vela 5m solo está disponible al terminar.
+    five.index = five.index + pd.Timedelta(minutes=5)
 
+    five = five.reset_index()
     df = df.reset_index()
 
     df = pd.merge_asof(
@@ -7282,16 +7298,17 @@ def at22_prepare_data(raw):
         direction="backward"
     )
 
-    return df.dropna().reset_index(drop=True)
+    df = df.dropna().reset_index(drop=True)
+
+    return df
 
 
-# ------------------------------------------------------------
-# 2. SEÑALES DE ALTA CALIDAD
-# ------------------------------------------------------------
+# ============================================================
+# 2. QUALITY SIGNALS
+# ============================================================
 
 def at22_signal(row, market):
 
-    # MEMECOINS: solo entradas LONG.
     if market == "MEMECOIN":
 
         conditions = [
@@ -7305,7 +7322,6 @@ def at22_signal(row, market):
 
         return 1 if all(conditions) else 0
 
-    # PERPS: LONG o SHORT.
     if market == "PERP":
 
         long_conditions = [
@@ -7335,9 +7351,9 @@ def at22_signal(row, market):
     return 0
 
 
-# ------------------------------------------------------------
-# 3. BACKTEST CON COSTES Y EQUITY REALISTA
-# ------------------------------------------------------------
+# ============================================================
+# 3. BACKTEST ENGINE
+# ============================================================
 
 def at22_backtest(df, market, start, end):
 
@@ -7352,8 +7368,11 @@ def at22_backtest(df, market, start, end):
     trades = []
     equity_curve = []
 
-    start = max(start, 60)
-    end = min(end, len(df))
+    start = max(int(start), 60)
+    end = min(int(end), len(df))
+
+    if end - start < 30:
+        return None
 
     for i in range(start, end):
 
@@ -7362,80 +7381,105 @@ def at22_backtest(df, market, start, end):
 
         exited = False
 
-        # -------------------------
-        # GESTIÓN DE POSICIÓN
-        # -------------------------
+        # ----------------------------------------------------
+        # POSITION MANAGEMENT
+        # ----------------------------------------------------
 
         if position is not None:
 
             direction = position["direction"]
-            entry = position["entry"]
-            stop = position["stop"]
-            take = position["take"]
 
-            exit_price = None
+            raw_exit = None
             reason = None
 
             if direction == 1:
 
-                if row["l"] <= stop:
-                    exit_price = stop
+                if row["l"] <= position["stop"]:
+                    raw_exit = position["stop"]
                     reason = "STOP LOSS"
 
-                elif row["h"] >= take:
-                    exit_price = take
+                elif row["h"] >= position["take"]:
+                    raw_exit = position["take"]
                     reason = "TAKE PROFIT"
 
             else:
 
-                if row["h"] >= stop:
-                    exit_price = stop
+                if row["h"] >= position["stop"]:
+                    raw_exit = position["stop"]
                     reason = "STOP LOSS"
 
-                elif row["l"] <= take:
-                    exit_price = take
+                elif row["l"] <= position["take"]:
+                    raw_exit = position["take"]
                     reason = "TAKE PROFIT"
 
-            # Si no toca SL/TP, salida por señal contraria.
-            if exit_price is None:
+            # Si no toca stop ni take, comprobar señal contraria.
+            if raw_exit is None:
 
                 opposite = at22_signal(previous, market)
 
                 if opposite == -direction:
-                    exit_price = row["o"]
+                    raw_exit = row["o"]
                     reason = "SEÑAL CONTRARIA"
 
-            if exit_price is not None:
+            if raw_exit is not None:
 
-                # Slippage adverso en salida.
-                if direction == 1:
-                    exit_price *= (1 - cfg["slippage"])
-                else:
-                    exit_price *= (1 + cfg["slippage"])
+                notional = position["notional"]
 
                 if direction == 1:
+
+                    exec_exit = raw_exit * (
+                        1 - cfg["slippage"]
+                    )
+
                     gross_return = (
-                        exit_price / entry
+                        raw_exit / position["raw_entry"]
                     ) - 1
+
+                    actual_return = (
+                        exec_exit / position["exec_entry"]
+                    ) - 1
+
                 else:
+
+                    exec_exit = raw_exit * (
+                        1 + cfg["slippage"]
+                    )
+
                     gross_return = (
-                        entry / exit_price
+                        position["raw_entry"] / raw_exit
                     ) - 1
 
-                gross_pnl = (
-                    position["notional"] * gross_return
+                    actual_return = (
+                        position["exec_entry"] / exec_exit
+                    ) - 1
+
+                gross_pnl = notional * gross_return
+
+                pnl_after_slippage = (
+                    notional * actual_return
                 )
 
-                exit_fee = (
-                    position["notional"] * cfg["fee"]
+                slippage_cost = (
+                    gross_pnl - pnl_after_slippage
                 )
 
-                net_pnl = gross_pnl - exit_fee
+                exit_fee = notional * cfg["fee"]
 
-                cash += position["notional"] + net_pnl
+                total_fees = (
+                    position["entry_fee"] + exit_fee
+                )
+
+                net_pnl = (
+                    pnl_after_slippage - total_fees
+                )
+
+                cash += notional + net_pnl
 
                 trades.append({
                     "Resultado": net_pnl,
+                    "Bruto": gross_pnl,
+                    "Deslizamiento": slippage_cost,
+                    "Comisiones": total_fees,
                     "Motivo": reason,
                     "Dirección": (
                         "LONG" if direction == 1 else "SHORT"
@@ -7445,31 +7489,33 @@ def at22_backtest(df, market, start, end):
                 position = None
                 exited = True
 
-        # No se permite reentrar en la misma vela de salida.
+        # Evitar reentrada en la misma vela de salida.
         if exited:
             equity_curve.append(cash)
             continue
 
-        # -------------------------
-        # NUEVA ENTRADA
-        # -------------------------
+        # ----------------------------------------------------
+        # ENTRY
+        # ----------------------------------------------------
 
         if position is None:
 
             signal = at22_signal(previous, market)
 
-            if signal != 0 and cash >= AT22_TRADE_SIZE:
+            if signal != 0:
 
-                entry = row["o"]
+                raw_entry = row["o"]
 
-                # Slippage adverso en entrada.
                 if signal == 1:
-                    entry *= (1 + cfg["slippage"])
+                    exec_entry = raw_entry * (
+                        1 + cfg["slippage"]
+                    )
                 else:
-                    entry *= (1 - cfg["slippage"])
+                    exec_entry = raw_entry * (
+                        1 - cfg["slippage"]
+                    )
 
                 notional = AT22_TRADE_SIZE
-
                 entry_fee = notional * cfg["fee"]
 
                 if cash >= notional + entry_fee:
@@ -7477,84 +7523,153 @@ def at22_backtest(df, market, start, end):
                     cash -= notional + entry_fee
 
                     if signal == 1:
-                        stop = entry * (1 - cfg["stop"])
-                        take = entry * (1 + cfg["take"])
+
+                        stop = exec_entry * (
+                            1 - cfg["stop"]
+                        )
+
+                        take = exec_entry * (
+                            1 + cfg["take"]
+                        )
+
                     else:
-                        stop = entry * (1 + cfg["stop"])
-                        take = entry * (1 - cfg["take"])
+
+                        stop = exec_entry * (
+                            1 + cfg["stop"]
+                        )
+
+                        take = exec_entry * (
+                            1 - cfg["take"]
+                        )
 
                     position = {
-                        "entry": entry,
+                        "raw_entry": raw_entry,
+                        "exec_entry": exec_entry,
                         "direction": signal,
                         "notional": notional,
                         "stop": stop,
-                        "take": take
+                        "take": take,
+                        "entry_fee": entry_fee
                     }
 
-        # -------------------------
-        # EQUITY MARK-TO-MARKET
-        # -------------------------
+        # ----------------------------------------------------
+        # MARK TO MARKET EQUITY
+        # ----------------------------------------------------
 
         equity = cash
 
         if position is not None:
 
-            if position["direction"] == 1:
-                unrealized = (
-                    row["c"] / position["entry"] - 1
-                ) * position["notional"]
-            else:
-                unrealized = (
-                    position["entry"] / row["c"] - 1
-                ) * position["notional"]
+            current_price = row["c"]
+            notional = position["notional"]
 
-            estimated_exit_fee = (
-                position["notional"] * cfg["fee"]
-            )
+            if position["direction"] == 1:
+
+                estimated_exit = current_price * (
+                    1 - cfg["slippage"]
+                )
+
+                unrealized = (
+                    estimated_exit /
+                    position["exec_entry"] - 1
+                ) * notional
+
+            else:
+
+                estimated_exit = current_price * (
+                    1 + cfg["slippage"]
+                )
+
+                unrealized = (
+                    position["exec_entry"] /
+                    estimated_exit - 1
+                ) * notional
+
+            estimated_exit_fee = notional * cfg["fee"]
 
             equity += (
-                position["notional"]
+                notional
                 + unrealized
                 - estimated_exit_fee
             )
 
         equity_curve.append(equity)
 
-    # Cerrar cualquier posición abierta al final.
+    # --------------------------------------------------------
+    # CLOSE OPEN POSITION AT END
+    # --------------------------------------------------------
+
     if position is not None:
 
-        last_price = df.iloc[end - 1]["c"]
+        raw_exit = df.iloc[end - 1]["c"]
 
-        if position["direction"] == 1:
-            last_price *= (1 - cfg["slippage"])
+        direction = position["direction"]
+        notional = position["notional"]
+
+        if direction == 1:
+
+            exec_exit = raw_exit * (
+                1 - cfg["slippage"]
+            )
+
             gross_return = (
-                last_price / position["entry"]
+                raw_exit / position["raw_entry"]
             ) - 1
+
+            actual_return = (
+                exec_exit / position["exec_entry"]
+            ) - 1
+
         else:
-            last_price *= (1 + cfg["slippage"])
+
+            exec_exit = raw_exit * (
+                1 + cfg["slippage"]
+            )
+
             gross_return = (
-                position["entry"] / last_price
+                position["raw_entry"] / raw_exit
             ) - 1
 
-        gross_pnl = (
-            position["notional"] * gross_return
+            actual_return = (
+                position["exec_entry"] / exec_exit
+            ) - 1
+
+        gross_pnl = notional * gross_return
+
+        pnl_after_slippage = (
+            notional * actual_return
         )
 
-        exit_fee = position["notional"] * cfg["fee"]
+        slippage_cost = (
+            gross_pnl - pnl_after_slippage
+        )
 
-        net_pnl = gross_pnl - exit_fee
+        exit_fee = notional * cfg["fee"]
 
-        cash += position["notional"] + net_pnl
+        total_fees = (
+            position["entry_fee"] + exit_fee
+        )
+
+        net_pnl = pnl_after_slippage - total_fees
+
+        cash += notional + net_pnl
 
         trades.append({
             "Resultado": net_pnl,
+            "Bruto": gross_pnl,
+            "Deslizamiento": slippage_cost,
+            "Comisiones": total_fees,
             "Motivo": "CIERRE FINAL",
             "Dirección": (
-                "LONG" if position["direction"] == 1 else "SHORT"
+                "LONG" if direction == 1 else "SHORT"
             )
         })
 
         equity_curve.append(cash)
+
+    # --------------------------------------------------------
+    # METRICS
+    # --------------------------------------------------------
 
     if not equity_curve:
         return None
@@ -7564,7 +7679,8 @@ def at22_backtest(df, market, start, end):
     peak = equity.cummax()
 
     drawdown = (
-        (equity - peak) / peak.replace(0, np.nan)
+        (equity - peak) /
+        peak.replace(0, np.nan)
     ) * 100
 
     pnl_values = [
@@ -7577,32 +7693,40 @@ def at22_backtest(df, market, start, end):
     total_profit = sum(wins)
     total_loss = abs(sum(losses))
 
-    profit_factor = (
-        total_profit / total_loss
-        if total_loss > 0
-        else (999 if total_profit > 0 else 0)
-    )
+    if total_loss > 0:
+        profit_factor = total_profit / total_loss
+    elif total_profit > 0:
+        profit_factor = 999
+    else:
+        profit_factor = 0
 
     return {
         "Rentabilidad %": (
-            (cash / AT22_INITIAL_CAPITAL) - 1
+            cash / AT22_INITIAL_CAPITAL - 1
         ) * 100,
+
         "Operaciones": len(trades),
+
         "Winrate %": (
             len(wins) / len(trades) * 100
             if trades else 0
         ),
+
         "Drawdown %": abs(drawdown.min()),
+
         "Profit Factor": profit_factor,
+
         "Capital final": cash,
+
         "Trades": trades,
+
         "Equity": equity.tolist()
     }
 
 
-# ------------------------------------------------------------
-# 4. ENTRENAMIENTO / VALIDACIÓN / TEST
-# ------------------------------------------------------------
+# ============================================================
+# 4. CHRONOLOGICAL EVALUATION
+# ============================================================
 
 def at22_evaluate(df, market):
 
@@ -7626,7 +7750,7 @@ def at22_evaluate(df, market):
         df, market, validation_end, n
     )
 
-    if not train or not validation or not test:
+    if train is None or validation is None or test is None:
         return None
 
     return {
@@ -7636,22 +7760,22 @@ def at22_evaluate(df, market):
     }
 
 
-# ------------------------------------------------------------
-# 5. INTERFAZ QUALITY ENGINE
-# ------------------------------------------------------------
+# ============================================================
+# 5. QUALITY ENGINE INTERFACE
+# ============================================================
 
 st.divider()
 
 st.header("🧠 AI QUALITY ENGINE 22.0")
 
 st.caption(
-    "Memecoins Solana + Perps Hyperliquid | "
-    "1m entradas + 5m tendencia | PAPER MODE"
+    "Solana Memecoins + Hyperliquid Perps | "
+    "1m entries + 5m trend | PAPER MODE"
 )
 
 st.warning(
-    "Simulación experimental. Los resultados históricos "
-    "no garantizan beneficios futuros."
+    "Backtest experimental. No garantiza beneficios. "
+    "No ejecuta operaciones reales."
 )
 
 if st.button(
@@ -7661,12 +7785,12 @@ if st.button(
 
     results = []
 
-    progress = st.progress(0)
     status = st.empty()
+    progress = st.progress(0)
 
-    # -------------------------
-    # MEMECOINS
-    # -------------------------
+    # --------------------------------------------------------
+    # SOLANA MEMECOINS
+    # --------------------------------------------------------
 
     try:
 
@@ -7677,11 +7801,13 @@ if st.button(
             memes = memes.copy()
 
             memes["Liquidez USD"] = pd.to_numeric(
-                memes["Liquidez USD"], errors="coerce"
+                memes["Liquidez USD"],
+                errors="coerce"
             )
 
             memes["Volumen 24h"] = pd.to_numeric(
-                memes["Volumen 24h"], errors="coerce"
+                memes["Volumen 24h"],
+                errors="coerce"
             )
 
             memes = memes[
@@ -7690,7 +7816,8 @@ if st.button(
             ]
 
             memes = memes.sort_values(
-                "Volumen 24h", ascending=False
+                "Volumen 24h",
+                ascending=False
             ).head(2)
 
             meme_rows = memes.to_dict("records")
@@ -7699,50 +7826,16 @@ if st.button(
             meme_rows = []
 
     except Exception as e:
-        st.warning(f"Error buscando memecoins: {e}")
-        meme_rows = []
 
-    total_assets = len(meme_rows) + 2
-    completed = 0
-
-    for meme in meme_rows:
-
-        try:
-
-            name = str(meme.get("Nombre", "MEME"))
-            address = str(meme.get("Direccion", ""))
-
-            status.info(f"Analizando memecoin: {name}")
-
-            raw = at21_get_meme_candles(address)
-
-            prepared = at22_prepare_data(raw)
-
-            evaluation = at22_evaluate(
-                prepared, "MEMECOIN"
-            )
-
-            if evaluation:
-
-                results.append({
-                    "Activo": name,
-                    "Mercado": "MEMECOIN",
-                    "Datos": evaluation
-                })
-
-        except Exception as e:
-            st.warning(f"{name}: {e}")
-
-        completed += 1
-        progress.progress(
-            min(completed / total_assets, 1.0)
+        st.warning(
+            f"Error buscando memecoins: {e}"
         )
 
-        time.sleep(1.2)
+        meme_rows = []
 
-    # -------------------------
-    # PERPS — EXCLUYE BTC
-    # -------------------------
+    # --------------------------------------------------------
+    # HYPERLIQUID PERPS
+    # --------------------------------------------------------
 
     try:
 
@@ -7765,25 +7858,94 @@ if st.button(
             perp_coins = []
 
     except Exception as e:
-        st.warning(f"Error buscando perps: {e}")
+
+        st.warning(
+            f"Error buscando perps: {e}"
+        )
+
         perp_coins = []
 
     total_assets = max(
-        len(meme_rows) + len(perp_coins), 1
+        len(meme_rows) + len(perp_coins),
+        1
     )
+
+    completed = 0
+
+    # --------------------------------------------------------
+    # ANALYSE MEMECOINS
+    # --------------------------------------------------------
+
+    for meme in meme_rows:
+
+        name = str(meme.get("Nombre", "MEME"))
+
+        try:
+
+            address = str(
+                meme.get("Direccion", "")
+            )
+
+            status.info(
+                f"Analizando memecoin: {name}"
+            )
+
+            raw = at21_get_meme_candles(address)
+
+            prepared = at22_prepare_data(raw)
+
+            evaluation = at22_evaluate(
+                prepared,
+                "MEMECOIN"
+            )
+
+            if evaluation:
+
+                results.append({
+                    "Activo": name,
+                    "Mercado": "MEMECOIN",
+                    "Datos": evaluation
+                })
+
+            else:
+
+                st.caption(
+                    f"{name}: histórico insuficiente."
+                )
+
+        except Exception as e:
+
+            st.warning(
+                f"Error en {name}: {e}"
+            )
+
+        completed += 1
+
+        progress.progress(
+            completed / total_assets
+        )
+
+        time.sleep(1.2)
+
+    # --------------------------------------------------------
+    # ANALYSE PERPS
+    # --------------------------------------------------------
 
     for coin in perp_coins:
 
         try:
 
-            status.info(f"Analizando perp: {coin}")
+            status.info(
+                f"Analizando perp: {coin}"
+            )
 
             raw = at21_get_perp_candles(coin)
 
             prepared = at22_prepare_data(raw)
 
             evaluation = at22_evaluate(
-                prepared, "PERP"
+                prepared,
+                "PERP"
             )
 
             if evaluation:
@@ -7794,12 +7956,22 @@ if st.button(
                     "Datos": evaluation
                 })
 
+            else:
+
+                st.caption(
+                    f"{coin}: histórico insuficiente."
+                )
+
         except Exception as e:
-            st.warning(f"{coin}: {e}")
+
+            st.warning(
+                f"Error en {coin}: {e}"
+            )
 
         completed += 1
+
         progress.progress(
-            min(completed / total_assets, 1.0)
+            completed / total_assets
         )
 
         time.sleep(0.5)
@@ -7807,18 +7979,26 @@ if st.button(
     st.session_state["at22_results"] = results
 
     progress.progress(1.0)
-    status.success("Análisis terminado.")
+
+    status.success(
+        "Análisis terminado."
+    )
 
 
-# ------------------------------------------------------------
-# 6. RESULTADOS
-# ------------------------------------------------------------
+# ============================================================
+# 6. RESULTS TABLE
+# ============================================================
 
-results = st.session_state.get("at22_results", [])
+results = st.session_state.get(
+    "at22_results",
+    []
+)
 
 if results:
 
-    st.subheader("📊 RESULTADOS DEL QUALITY ENGINE")
+    st.subheader(
+        "📊 QUALITY ENGINE RESULTS"
+    )
 
     rows = []
 
@@ -7836,19 +8016,25 @@ if results:
                 "Activo": item["Activo"],
                 "Mercado": item["Mercado"],
                 "Periodo": period,
+
                 "Rentabilidad %": round(
                     data["Rentabilidad %"], 2
                 ),
+
                 "Operaciones": data["Operaciones"],
+
                 "Winrate %": round(
                     data["Winrate %"], 1
                 ),
+
                 "Drawdown %": round(
                     data["Drawdown %"], 2
                 ),
+
                 "Profit Factor": round(
                     data["Profit Factor"], 2
                 ),
+
                 "Capital final": round(
                     data["Capital final"], 2
                 )
@@ -7862,11 +8048,13 @@ if results:
         hide_index=True
     )
 
-    st.subheader("🏆 TEST FINAL — DATOS NO UTILIZADOS")
+    st.subheader(
+        "🏆 FINAL TEST"
+    )
 
     test_rows = [
-        item for item in rows
-        if item["Periodo"] == "Test"
+        row for row in rows
+        if row["Periodo"] == "Test"
     ]
 
     if test_rows:
@@ -7877,42 +8065,39 @@ if results:
         )
 
         st.metric(
-            "Mejor resultado en TEST",
+            "Mejor resultado TEST",
             f'{best["Rentabilidad %"]:+.2f}%',
             f'{best["Activo"]} · {best["Mercado"]}'
         )
 
         if best["Operaciones"] < 10:
+
             st.warning(
-                "Muestra demasiado pequeña: "
-                "no hay suficientes operaciones para "
-                "considerar fiable el resultado."
+                "Menos de 10 operaciones: muestra "
+                "demasiado pequeña para sacar conclusiones."
             )
 
         elif best["Rentabilidad %"] <= 0:
+
             st.error(
-                "El mejor resultado de TEST no es rentable. "
-                "No debemos activar este sistema."
+                "El mejor resultado de TEST pierde dinero. "
+                "No hay evidencia de ventaja."
             )
 
         else:
-            st.success(
-                "Resultado positivo en TEST. "
-                "Aún necesita más pruebas y otros periodos."
-            )
 
-    st.caption(
-        "Cada periodo empieza con 100 USDT virtuales. "
-        "No se incluyen funding, liquidaciones ni impacto "
-        "de mercado. Los resultados son experimentales."
-    )
+            st.success(
+                "TEST positivo. Necesita más periodos "
+                "y pruebas antes de considerarse robusto."
+            )
 
 else:
 
     st.info(
-        "Pulsa EJECUTAR QUALITY ENGINE para iniciar "
-        "el análisis."
+        "Pulsa EJECUTAR QUALITY ENGINE para empezar."
     )
 
-st.caption("AI TRADING TERMINAL 22.0 · PAPER MODE ONLY")
+st.caption(
+    "AI TRADING TERMINAL 22.0 · PAPER MODE ONLY"
+)
 
