@@ -8021,3 +8021,324 @@ if st.button(
 
 st.caption("AI TRADING TERMINAL 23.0 — PAPER MODE")
 
+# ============================================================
+# AI TRADING TERMINAL 24.0
+# LONG VS SHORT COMPARISON LAB
+# PAPER MODE ONLY
+# ============================================================
+
+import pandas as pd
+import streamlit as st
+import numpy as np
+
+st.divider()
+st.header("⚔️ STRATEGY LAB 24.0")
+st.caption("LONG vs SHORT vs BOTH | Independent comparison")
+
+AT24_MODES = ["LONG", "SHORT", "BOTH"]
+
+
+def at24_get_assets():
+
+    assets = []
+
+    # SOLANA MEMECOINS
+    try:
+        memes = at9_get_memecoins()
+
+        if memes is not None and not memes.empty:
+
+            memes = memes.sort_values(
+                "Volumen 24h",
+                ascending=False
+            )
+
+            for _, item in memes.head(2).iterrows():
+
+                address = item["Direccion"]
+
+                assets.append({
+                    "name": str(item["Nombre"]),
+                    "market": "MEMECOIN",
+                    "loader": lambda a=address: at21_get_meme_candles(a)
+                })
+
+    except Exception as e:
+        st.warning(f"Error memecoins: {e}")
+
+    # PERPETUAL MARKETS
+    try:
+        perps = at21_get_perp_markets()
+
+        if perps is not None and not perps.empty:
+
+            perps = perps[
+                perps["Mercado"].astype(str).str.upper() != "BTC"
+            ]
+
+            for _, item in perps.head(2).iterrows():
+
+                coin = item["Mercado"]
+
+                assets.append({
+                    "name": str(coin),
+                    "market": "PERP",
+                    "loader": lambda c=coin: at21_get_perp_candles(c)
+                })
+
+    except Exception as e:
+        st.warning(f"Error perps: {e}")
+
+    return assets
+
+
+def at24_run_comparison():
+
+    assets = at24_get_assets()
+
+    results = []
+    total = max(len(assets), 1)
+
+    progress = st.progress(0)
+    status = st.empty()
+
+    for index, asset in enumerate(assets):
+
+        name = asset["name"]
+        market = asset["market"]
+
+        status.info(f"Analizando {name}...")
+
+        try:
+
+            raw = asset["loader"]()
+
+            prepared = at22_prepare_data(raw)
+
+            if prepared.empty:
+                continue
+
+            # Mismos datos para las tres variantes.
+            for mode in AT24_MODES:
+
+                # SHORT no existe para memecoins.
+                if market == "MEMECOIN" and mode == "SHORT":
+                    continue
+
+                evaluated = at22_evaluate(
+                    prepared.copy(),
+                    market,
+                    mode
+                )
+
+                test = evaluated.get("TEST")
+                validation = evaluated.get("VALIDATION")
+                train = evaluated.get("TRAIN")
+
+                if test is None:
+                    continue
+
+                results.append({
+                    "Activo": name,
+                    "Mercado": market,
+                    "Estrategia": mode,
+
+                    "Train %": (
+                        train["Rentabilidad %"]
+                        if train else 0
+                    ),
+
+                    "Validación %": (
+                        validation["Rentabilidad %"]
+                        if validation else 0
+                    ),
+
+                    "TEST %": test["Rentabilidad %"],
+                    "Operaciones": test["Operaciones"],
+                    "Winrate %": test["Winrate %"],
+                    "Drawdown %": test["Drawdown %"],
+                    "Profit Factor": test["Profit Factor"],
+
+                    "Trades": test["Trades"]
+                })
+
+        except Exception as e:
+
+            st.warning(f"{name}: {e}")
+
+        progress.progress((index + 1) / total)
+
+    status.success("Comparación terminada.")
+
+    return results
+
+
+if st.button(
+    "🚀 COMPARAR LONG VS SHORT",
+    key="at24_execute_comparison"
+):
+
+    with st.spinner("Ejecutando las tres estrategias..."):
+
+        at24_results = at24_run_comparison()
+
+    st.session_state["at24_results"] = at24_results
+
+
+# ============================================================
+# DISPLAY RESULTS
+# ============================================================
+
+at24_results = st.session_state.get(
+    "at24_results",
+    []
+)
+
+if at24_results:
+
+    df24 = pd.DataFrame(at24_results)
+
+    st.subheader("📊 COMPARACIÓN GENERAL")
+
+    st.dataframe(
+        df24.drop(columns=["Trades"]),
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.subheader("🏆 RENTABILIDAD TEST")
+
+    pivot = df24.pivot_table(
+        index="Activo",
+        columns="Estrategia",
+        values="TEST %",
+        aggfunc="first"
+    )
+
+    st.bar_chart(pivot)
+
+    st.subheader("📉 RIESGO Y OPERACIONES")
+
+    risk_table = df24[[
+        "Activo",
+        "Mercado",
+        "Estrategia",
+        "Operaciones",
+        "Winrate %",
+        "Drawdown %",
+        "Profit Factor"
+    ]]
+
+    st.dataframe(
+        risk_table,
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.subheader("🔎 RESULTADOS POR DIRECCIÓN")
+
+    for market in ["MEMECOIN", "PERP"]:
+
+        market_df = df24[
+            df24["Mercado"] == market
+        ]
+
+        if not market_df.empty:
+
+            st.write(f"**{market}**")
+
+            grouped = (
+                market_df.groupby("Estrategia")
+                .agg({
+                    "TEST %": "mean",
+                    "Operaciones": "sum",
+                    "Winrate %": "mean",
+                    "Drawdown %": "mean"
+                })
+                .reset_index()
+            )
+
+            st.dataframe(
+                grouped,
+                use_container_width=True,
+                hide_index=True
+            )
+
+    # No declarar ganadora una estrategia sin operaciones.
+    valid = df24[
+        (df24["Operaciones"] >= 5)
+        & (df24["Profit Factor"] > 0)
+    ]
+
+    st.subheader("🧠 MEJOR RESULTADO OBSERVADO")
+
+    if not valid.empty:
+
+        best = valid.sort_values(
+            "TEST %",
+            ascending=False
+        ).iloc[0]
+
+        st.metric(
+            "Mejor resultado TEST",
+            f"{best['TEST %']:+.2f}%",
+            f"{best['Activo']} — {best['Estrategia']}"
+        )
+
+        st.caption(
+            "Es el mejor resultado observado, no una garantía "
+            "de rentabilidad futura."
+        )
+
+    else:
+
+        st.warning(
+            "No hay estrategias con al menos 5 operaciones. "
+            "No podemos elegir una ganadora todavía."
+        )
+
+    st.subheader("📋 HISTORIAL DE OPERACIONES")
+
+    selected_asset = st.selectbox(
+        "Selecciona un activo",
+        df24["Activo"].unique(),
+        key="at24_asset_detail"
+    )
+
+    selected_mode = st.selectbox(
+        "Selecciona estrategia",
+        df24[
+            df24["Activo"] == selected_asset
+        ]["Estrategia"].unique(),
+        key="at24_mode_detail"
+    )
+
+    selected = df24[
+        (df24["Activo"] == selected_asset)
+        & (df24["Estrategia"] == selected_mode)
+    ]
+
+    if not selected.empty:
+
+        trades = selected.iloc[0]["Trades"]
+
+        if trades:
+
+            st.dataframe(
+                pd.DataFrame(trades),
+                use_container_width=True,
+                hide_index=True
+            )
+
+        else:
+
+            st.info("Esta estrategia no generó operaciones.")
+
+else:
+
+    st.info(
+        "Pulsa COMPARAR LONG VS SHORT para comenzar el análisis."
+    )
+
+st.caption("AI TRADING TERMINAL 24.0 — PAPER MODE")
+
