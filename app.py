@@ -4467,6 +4467,510 @@ st.caption(
     "PAPER MODE | Sin órdenes reales."
 )
 
+# ============================================================
+# AI TRADING TERMINAL 17.0
+# STRATEGY AI — BTC COMPARISON
+# PAPER MODE ONLY
+# ============================================================
+
+import pandas as pd
+import streamlit as st
+
+
+AT17_TRADE_SIZE = 25.0
+AT17_CAPITAL = 100.0
+AT17_STOP = 0.03
+AT17_TAKE = 0.06
+AT17_FEE = 0.0005
+
+
+# ------------------------------------------------------------
+# INDICATORS
+# ------------------------------------------------------------
+
+def at17_indicators(df):
+
+    data = df.copy()
+
+    data["EMA20"] = data["c"].ewm(
+        span=20, adjust=False
+    ).mean()
+
+    data["EMA50"] = data["c"].ewm(
+        span=50, adjust=False
+    ).mean()
+
+    data["EMA200"] = data["c"].ewm(
+        span=200, adjust=False
+    ).mean()
+
+    delta = data["c"].diff()
+
+    gain = delta.clip(lower=0)
+    loss = -delta.clip(upper=0)
+
+    avg_gain = gain.rolling(14).mean()
+    avg_loss = loss.rolling(14).mean()
+
+    rs = avg_gain / avg_loss.replace(0, float("nan"))
+
+    data["RSI"] = 100 - (100 / (1 + rs))
+
+    data["MOMENTUM"] = (
+        data["c"] / data["c"].shift(5) - 1
+    ) * 100
+
+    data["SIGNAL"] = 0
+
+    data.loc[
+        (data["EMA20"] > data["EMA50"]) &
+        (data["EMA20"].shift(1) <= data["EMA50"].shift(1)),
+        "SIGNAL"
+    ] = 1
+
+    data.loc[
+        (data["EMA20"] < data["EMA50"]) &
+        (data["EMA20"].shift(1) >= data["EMA50"].shift(1)),
+        "SIGNAL"
+    ] = -1
+
+    return data
+
+
+# ------------------------------------------------------------
+# STRATEGY BACKTEST
+# ------------------------------------------------------------
+
+def at17_run_strategy(df, coin, filtered=True):
+
+    if df.empty or len(df) < 220:
+        return None
+
+    data = at17_indicators(df)
+
+    cash = AT17_CAPITAL
+    position = None
+
+    trades = []
+    equity_points = []
+
+    for i in range(201, len(data)):
+
+        row = data.iloc[i]
+        previous = data.iloc[i - 1]
+
+        open_price = float(row["o"])
+        high = float(row["h"])
+        low = float(row["l"])
+        close = float(row["c"])
+
+        # ----------------------------------------------------
+        # EXIT
+        # ----------------------------------------------------
+
+        if position is not None:
+
+            entry = position["entry"]
+            direction = position["direction"]
+
+            if direction == "LONG":
+
+                stop_price = entry * (1 - AT17_STOP)
+                take_price = entry * (1 + AT17_TAKE)
+
+                stop_hit = low <= stop_price
+                take_hit = high >= take_price
+
+            else:
+
+                stop_price = entry * (1 + AT17_STOP)
+                take_price = entry * (1 - AT17_TAKE)
+
+                stop_hit = high >= stop_price
+                take_hit = low <= take_price
+
+            exit_price = None
+            reason = None
+
+            if stop_hit:
+                exit_price = stop_price
+                reason = "STOP LOSS"
+
+            elif take_hit:
+                exit_price = take_price
+                reason = "TAKE PROFIT"
+
+            if exit_price is not None:
+
+                factor = 1 if direction == "LONG" else -1
+
+                gross_pct = (
+                    (exit_price - entry) / entry
+                ) * factor
+
+                entry_fee = AT17_TRADE_SIZE * AT17_FEE
+
+                exit_fee = (
+                    AT17_TRADE_SIZE *
+                    (exit_price / entry) *
+                    AT17_FEE
+                )
+
+                pnl = (
+                    AT17_TRADE_SIZE * gross_pct
+                    - entry_fee
+                    - exit_fee
+                )
+
+                cash += AT17_TRADE_SIZE + pnl
+
+                trades.append({
+                    "Mercado": coin,
+                    "Dirección": direction,
+                    "Entrada": entry,
+                    "Salida": exit_price,
+                    "PNL USDT": pnl,
+                    "Resultado %": gross_pct * 100,
+                    "Motivo": reason,
+                    "Fecha": row["Fecha"]
+                })
+
+                position = None
+
+        # ----------------------------------------------------
+        # ENTRY SIGNAL
+        # ----------------------------------------------------
+
+        signal = int(previous["SIGNAL"])
+
+        if filtered:
+
+            ema200 = previous["EMA200"]
+            rsi = previous["RSI"]
+            momentum = previous["MOMENTUM"]
+            previous_close = previous["c"]
+
+            if pd.isna(ema200) or pd.isna(rsi) or pd.isna(momentum):
+                signal = 0
+
+            elif signal == 1:
+
+                if not (
+                    previous_close > ema200
+                    and 50 <= rsi <= 70
+                    and momentum > 0
+                ):
+                    signal = 0
+
+            elif signal == -1:
+
+                if not (
+                    previous_close < ema200
+                    and 30 <= rsi <= 50
+                    and momentum < 0
+                ):
+                    signal = 0
+
+        if (
+            position is None
+            and signal != 0
+            and cash >= AT17_TRADE_SIZE
+        ):
+
+            direction = "LONG" if signal == 1 else "SHORT"
+
+            cash -= AT17_TRADE_SIZE
+
+            position = {
+                "direction": direction,
+                "entry": open_price
+            }
+
+        # ----------------------------------------------------
+        # EQUITY
+        # ----------------------------------------------------
+
+        unrealized = 0.0
+        reserved = 0.0
+
+        if position is not None:
+
+            factor = (
+                1 if position["direction"] == "LONG"
+                else -1
+            )
+
+            gross_pct = (
+                (close - position["entry"])
+                / position["entry"]
+            ) * factor
+
+            unrealized = (
+                AT17_TRADE_SIZE * gross_pct
+                - AT17_TRADE_SIZE * AT17_FEE
+            )
+
+            reserved = AT17_TRADE_SIZE
+
+        equity_points.append({
+            "Fecha": row["Fecha"],
+            "Capital": cash + reserved + unrealized
+        })
+
+    # --------------------------------------------------------
+    # FINAL CLOSE
+    # --------------------------------------------------------
+
+    if position is not None:
+
+        entry = position["entry"]
+        direction = position["direction"]
+
+        exit_price = float(data.iloc[-1]["c"])
+
+        factor = 1 if direction == "LONG" else -1
+
+        gross_pct = (
+            (exit_price - entry) / entry
+        ) * factor
+
+        entry_fee = AT17_TRADE_SIZE * AT17_FEE
+
+        exit_fee = (
+            AT17_TRADE_SIZE *
+            (exit_price / entry) *
+            AT17_FEE
+        )
+
+        pnl = (
+            AT17_TRADE_SIZE * gross_pct
+            - entry_fee
+            - exit_fee
+        )
+
+        cash += AT17_TRADE_SIZE + pnl
+
+        trades.append({
+            "Mercado": coin,
+            "Dirección": direction,
+            "Entrada": entry,
+            "Salida": exit_price,
+            "PNL USDT": pnl,
+            "Resultado %": gross_pct * 100,
+            "Motivo": "CIERRE FINAL",
+            "Fecha": data.iloc[-1]["Fecha"]
+        })
+
+        equity_points.append({
+            "Fecha": data.iloc[-1]["Fecha"],
+            "Capital": cash
+        })
+
+    # --------------------------------------------------------
+    # STATISTICS
+    # --------------------------------------------------------
+
+    trades_df = pd.DataFrame(trades)
+    equity_df = pd.DataFrame(equity_points)
+
+    if len(trades_df):
+
+        wins = trades_df[trades_df["PNL USDT"] > 0]
+        losses = trades_df[trades_df["PNL USDT"] < 0]
+
+        win_rate = len(wins) / len(trades_df) * 100
+
+        pnl = float(trades_df["PNL USDT"].sum())
+
+        gross_profit = float(wins["PNL USDT"].sum())
+        gross_loss = abs(float(losses["PNL USDT"].sum()))
+
+        profit_factor = (
+            gross_profit / gross_loss
+            if gross_loss > 0 else None
+        )
+
+    else:
+
+        win_rate = 0.0
+        pnl = 0.0
+        profit_factor = None
+
+    if len(equity_df):
+
+        peak = equity_df["Capital"].cummax()
+
+        drawdown = (
+            (peak - equity_df["Capital"]) / peak
+        ) * 100
+
+        max_drawdown = float(drawdown.max())
+
+    else:
+
+        max_drawdown = 0.0
+
+    return {
+        "capital": cash,
+        "pnl": pnl,
+        "return": (cash / AT17_CAPITAL - 1) * 100,
+        "trades": len(trades_df),
+        "win_rate": win_rate,
+        "drawdown": max_drawdown,
+        "profit_factor": profit_factor,
+        "history": trades_df,
+        "equity": equity_df
+    }
+
+
+# ------------------------------------------------------------
+# USER INTERFACE
+# ------------------------------------------------------------
+
+st.divider()
+
+st.header("🧠 STRATEGY AI 17.0")
+st.caption("BTC — Comparación de estrategias | PAPER MODE")
+
+st.write("**Mercado:** BTC")
+st.write("**Periodo:** últimos 30 días")
+st.write("**Temporalidad:** 1 hora")
+st.write("**Capital:** 100 USDT")
+st.write("**Operación:** 25 USDT")
+st.write("**Stop Loss:** -3%")
+st.write("**Take Profit:** +6%")
+
+if st.button(
+    "🚀 COMPARAR ESTRATEGIAS BTC",
+    key="at17_compare"
+):
+
+    try:
+
+        with st.spinner("Analizando BTC y comparando estrategias..."):
+
+            historical = at16_get_candles("BTC", 30)
+
+            base_result = at17_run_strategy(
+                historical,
+                "BTC",
+                filtered=False
+            )
+
+            ai_result = at17_run_strategy(
+                historical,
+                "BTC",
+                filtered=True
+            )
+
+            if base_result is None or ai_result is None:
+
+                st.error("No hay suficientes datos históricos.")
+
+            else:
+
+                st.session_state["at17_base"] = base_result
+                st.session_state["at17_ai"] = ai_result
+
+                st.success("Comparación terminada.")
+
+    except Exception as error:
+
+        st.error(f"Error: {error}")
+
+
+# ------------------------------------------------------------
+# COMPARISON RESULTS
+# ------------------------------------------------------------
+
+if (
+    "at17_base" in st.session_state
+    and "at17_ai" in st.session_state
+):
+
+    base = st.session_state["at17_base"]
+    ai = st.session_state["at17_ai"]
+
+    st.subheader("📊 RESULTADOS COMPARADOS")
+
+    comparison = pd.DataFrame([
+        {
+            "Estrategia": "BASE EMA20/50",
+            "Capital final": base["capital"],
+            "Rentabilidad %": base["return"],
+            "Operaciones": base["trades"],
+            "Win Rate %": base["win_rate"],
+            "Drawdown %": base["drawdown"]
+        },
+        {
+            "Estrategia": "AI FILTERED",
+            "Capital final": ai["capital"],
+            "Rentabilidad %": ai["return"],
+            "Operaciones": ai["trades"],
+            "Win Rate %": ai["win_rate"],
+            "Drawdown %": ai["drawdown"]
+        }
+    ])
+
+    st.dataframe(
+        comparison.round(2),
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.subheader("📈 Curvas de capital")
+
+    base_curve = base["equity"].copy()
+    ai_curve = ai["equity"].copy()
+
+    if not base_curve.empty:
+        st.write("BASE EMA20/50")
+        st.line_chart(
+            base_curve.set_index("Fecha")["Capital"]
+        )
+
+    if not ai_curve.empty:
+        st.write("AI FILTERED")
+        st.line_chart(
+            ai_curve.set_index("Fecha")["Capital"]
+        )
+
+    st.subheader("📜 Operaciones AI FILTERED")
+
+    if not ai["history"].empty:
+
+        st.dataframe(
+            ai["history"],
+            use_container_width=True,
+            hide_index=True
+        )
+
+    st.write("### 🏆 Profit Factor")
+
+    st.write(
+        "BASE:",
+        round(base["profit_factor"], 2)
+        if base["profit_factor"] is not None else "N/D"
+    )
+
+    st.write(
+        "AI:",
+        round(ai["profit_factor"], 2)
+        if ai["profit_factor"] is not None else "N/D"
+    )
+
+    difference = ai["return"] - base["return"]
+
+    st.metric(
+        "Diferencia AI vs BASE",
+        f"{difference:+.2f} puntos porcentuales"
+    )
+
+st.caption(
+    "Módulo experimental. Resultados históricos, "
+    "sin garantía de resultados futuros. PAPER MODE."
+)
+
 
 
 
