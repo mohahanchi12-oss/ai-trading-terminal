@@ -3894,5 +3894,446 @@ st.caption(
     "Estadísticas basadas en operaciones simuladas."
 )
 
+# ============================================================
+# AI TRADING TERMINAL 16.0 — BACKTEST PRO
+# HYPERLIQUID PERPETUALS / PAPER RESEARCH
+# ============================================================
+
+import streamlit as st
+import pandas as pd
+import requests
+import time
+
+st.divider()
+st.header("🧪 AI TRADING TERMINAL 16.0")
+st.subheader("BACKTEST PRO — HISTORICAL STRATEGY TEST")
+
+AT16_URL = "https://api.hyperliquid.xyz/info"
+AT16_CAPITAL = 100.0
+AT16_TRADE_SIZE = 25.0
+AT16_STOP = 0.03
+AT16_TAKE = 0.06
+AT16_FEE = 0.0005  # 0.05% por lado
+AT16_DAYS = 30
+
+
+def at16_get_candles(coin, days=30):
+    end_time = int(time.time() * 1000)
+    start_time = end_time - days * 24 * 60 * 60 * 1000
+
+    payload = {
+        "type": "candleSnapshot",
+        "req": {
+            "coin": coin,
+            "interval": "1h",
+            "startTime": start_time,
+            "endTime": end_time
+        }
+    }
+
+    response = requests.post(
+        AT16_URL,
+        json=payload,
+        timeout=25
+    )
+    response.raise_for_status()
+
+    data = response.json()
+
+    if not isinstance(data, list) or not data:
+        return pd.DataFrame()
+
+    df = pd.DataFrame(data)
+
+    required = ["t", "o", "h", "l", "c"]
+
+    if not all(col in df.columns for col in required):
+        return pd.DataFrame()
+
+    for col in ["t", "o", "h", "l", "c"]:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+
+    df = df.dropna(subset=required)
+    df = df.sort_values("t").drop_duplicates("t")
+
+    df["Fecha"] = pd.to_datetime(
+        df["t"], unit="ms", utc=True
+    )
+
+    return df.reset_index(drop=True)
+
+
+def at16_backtest(df, coin):
+    if df.empty or len(df) < 60:
+        return None
+
+    data = df.copy()
+
+    data["EMA20"] = data["c"].ewm(
+        span=20, adjust=False
+    ).mean()
+
+    data["EMA50"] = data["c"].ewm(
+        span=50, adjust=False
+    ).mean()
+
+    data["Cruce"] = 0
+
+    data.loc[
+        (data["EMA20"] > data["EMA50"]) &
+        (data["EMA20"].shift(1) <= data["EMA50"].shift(1)),
+        "Cruce"
+    ] = 1
+
+    data.loc[
+        (data["EMA20"] < data["EMA50"]) &
+        (data["EMA20"].shift(1) >= data["EMA50"].shift(1)),
+        "Cruce"
+    ] = -1
+
+    cash = AT16_CAPITAL
+    position = None
+    trades = []
+    equity_curve = [AT16_CAPITAL]
+
+    for i in range(51, len(data)):
+        row = data.iloc[i]
+        previous = data.iloc[i - 1]
+
+        open_price = float(row["o"])
+        high = float(row["h"])
+        low = float(row["l"])
+        close = float(row["c"])
+
+        # COMPROBAR STOP LOSS Y TAKE PROFIT
+        if position is not None:
+            entry = position["entry"]
+            direction = position["direction"]
+
+            if direction == "LONG":
+                stop_price = entry * (1 - AT16_STOP)
+                take_price = entry * (1 + AT16_TAKE)
+
+                stop_hit = low <= stop_price
+                take_hit = high >= take_price
+
+            else:
+                stop_price = entry * (1 + AT16_STOP)
+                take_price = entry * (1 - AT16_TAKE)
+
+                stop_hit = high >= stop_price
+                take_hit = low <= take_price
+
+            exit_price = None
+            reason = None
+
+            # Si SL y TP tocan la misma vela,
+            # se asume primero el STOP LOSS.
+            if stop_hit:
+                exit_price = stop_price
+                reason = "STOP LOSS"
+
+            elif take_hit:
+                exit_price = take_price
+                reason = "TAKE PROFIT"
+
+            if exit_price is not None:
+                direction_factor = (
+                    1 if direction == "LONG" else -1
+                )
+
+                gross_pct = (
+                    (exit_price - entry) / entry
+                ) * direction_factor
+
+                entry_fee = AT16_TRADE_SIZE * AT16_FEE
+                exit_fee = (
+                    AT16_TRADE_SIZE *
+                    (exit_price / entry) *
+                    AT16_FEE
+                )
+
+                pnl = (
+                    AT16_TRADE_SIZE * gross_pct
+                    - entry_fee
+                    - exit_fee
+                )
+
+                cash += AT16_TRADE_SIZE + pnl
+
+                trades.append({
+                    "Mercado": coin,
+                    "Dirección": direction,
+                    "Entrada": entry,
+                    "Salida": exit_price,
+                    "Resultado USDT": pnl,
+                    "Resultado %": gross_pct * 100,
+                    "Motivo": reason,
+                    "Fecha": row["Fecha"]
+                })
+
+                equity_curve.append(cash)
+                position = None
+
+        # ENTRADA: SEÑAL DE LA VELA ANTERIOR,
+        # EJECUTADA AL OPEN DE LA VELA ACTUAL.
+        if position is None and int(previous["Cruce"]) != 0:
+            direction = (
+                "LONG" if int(previous["Cruce"]) == 1
+                else "SHORT"
+            )
+
+            if cash >= AT16_TRADE_SIZE:
+                position = {
+                    "direction": direction,
+                    "entry": open_price
+                }
+
+        # NO SE ABREN MÁS OPERACIONES SI NO HAY CAPITAL
+
+    # CERRAR POSICIÓN FINAL AL ÚLTIMO CIERRE DISPONIBLE
+    if position is not None:
+        entry = position["entry"]
+        direction = position["direction"]
+
+        direction_factor = (
+            1 if direction == "LONG" else -1
+        )
+
+        gross_pct = (
+            (float(data.iloc[-1]["c"]) - entry)
+            / entry
+        ) * direction_factor
+
+        exit_price = float(data.iloc[-1]["c"])
+
+        entry_fee = AT16_TRADE_SIZE * AT16_FEE
+        exit_fee = (
+            AT16_TRADE_SIZE *
+            (exit_price / entry) *
+            AT16_FEE
+        )
+
+        pnl = (
+            AT16_TRADE_SIZE * gross_pct
+            - entry_fee
+            - exit_fee
+        )
+
+        cash += AT16_TRADE_SIZE + pnl
+
+        trades.append({
+            "Mercado": coin,
+            "Dirección": direction,
+            "Entrada": entry,
+            "Salida": exit_price,
+            "Resultado USDT": pnl,
+            "Resultado %": gross_pct * 100,
+            "Motivo": "CIERRE FINAL",
+            "Fecha": data.iloc[-1]["Fecha"]
+        })
+
+        equity_curve.append(cash)
+
+    trades_df = pd.DataFrame(trades)
+
+    if trades_df.empty:
+        win_rate = 0.0
+        total_pnl = 0.0
+        max_drawdown = 0.0
+        profit_factor = None
+    else:
+        wins = trades_df[
+            trades_df["Resultado USDT"] > 0
+        ]
+
+        losses = trades_df[
+            trades_df["Resultado USDT"] < 0
+        ]
+
+        win_rate = len(wins) / len(trades_df) * 100
+        total_pnl = trades_df["Resultado USDT"].sum()
+
+        gross_profit = wins["Resultado USDT"].sum()
+        gross_loss = abs(losses["Resultado USDT"].sum())
+
+        profit_factor = (
+            gross_profit / gross_loss
+            if gross_loss > 0 else None
+        )
+
+        curve = pd.Series(equity_curve)
+        peaks = curve.cummax()
+        drawdowns = (peaks - curve) / peaks * 100
+        max_drawdown = float(drawdowns.max())
+
+    return {
+        "mercado": coin,
+        "operaciones": len(trades_df),
+        "win_rate": win_rate,
+        "pnl": total_pnl,
+        "capital_final": cash,
+        "rentabilidad": (
+            cash / AT16_CAPITAL - 1
+        ) * 100,
+        "drawdown": max_drawdown,
+        "profit_factor": profit_factor,
+        "trades": trades_df,
+        "equity": equity_curve
+    }
+
+
+# ------------------------------------------------------------
+# SELECCIÓN DE MERCADO
+# ------------------------------------------------------------
+
+at16_markets = []
+
+if isinstance(at12_perps, pd.DataFrame) and not at12_perps.empty:
+    at16_markets = sorted(
+        at12_perps["Mercado"]
+        .dropna()
+        .astype(str)
+        .unique()
+        .tolist()
+    )
+
+if not at16_markets:
+    st.warning(
+        "No se han encontrado mercados de Hyperliquid. "
+        "Comprueba que el radar de perps está funcionando."
+    )
+else:
+    at16_coin = st.selectbox(
+        "Selecciona el mercado para probar",
+        at16_markets,
+        key="at16_coin"
+    )
+
+    st.write("### Configuración")
+    st.write("Periodo: últimos 30 días")
+    st.write("Velas: 1 hora")
+    st.write("Capital inicial: 100 USDT")
+    st.write("Inversión por operación: 25 USDT")
+    st.write("Comisión simulada: 0,05% por lado")
+
+    if st.button(
+        "🚀 EJECUTAR BACKTEST DE 30 DÍAS",
+        key="at16_run"
+    ):
+        try:
+            with st.spinner(
+                f"Descargando histórico de {at16_coin}..."
+            ):
+                at16_data = at16_get_candles(
+                    at16_coin,
+                    AT16_DAYS
+                )
+
+            if at16_data.empty:
+                st.error("No se han recibido velas históricas.")
+            else:
+                at16_result = at16_backtest(
+                    at16_data,
+                    at16_coin
+                )
+
+                if at16_result is None:
+                    st.error(
+                        "No hay suficientes velas para realizar el test."
+                    )
+                else:
+                    st.session_state["at16_last_result"] = at16_result
+                    st.session_state["at16_last_coin"] = at16_coin
+                    st.success("Backtest terminado.")
+
+        except Exception as error:
+            st.error(f"Error en el backtest: {error}")
+
+
+# ------------------------------------------------------------
+# RESULTADOS
+# ------------------------------------------------------------
+
+if "at16_last_result" in st.session_state:
+
+    result = st.session_state["at16_last_result"]
+
+    st.divider()
+    st.subheader(
+        f"📊 RESULTADOS — {result['mercado']}"
+    )
+
+    r1, r2, r3 = st.columns(3)
+
+    r1.metric(
+        "Capital final",
+        f"{result['capital_final']:.2f} USDT"
+    )
+
+    r2.metric(
+        "Rentabilidad",
+        f"{result['rentabilidad']:+.2f}%"
+    )
+
+    r3.metric(
+        "Beneficio",
+        f"{result['pnl']:+.2f} USDT"
+    )
+
+    r4, r5, r6 = st.columns(3)
+
+    r4.metric(
+        "Operaciones",
+        result["operaciones"]
+    )
+
+    r5.metric(
+        "Win Rate",
+        f"{result['win_rate']:.1f}%"
+    )
+
+    r6.metric(
+        "Drawdown máximo",
+        f"{result['drawdown']:.2f}%"
+    )
+
+    st.write(
+        "**Profit Factor:**",
+        (
+            f"{result['profit_factor']:.2f}"
+            if result["profit_factor"] is not None
+            else "N/D"
+        )
+    )
+
+    st.write("### 📈 Evolución del capital")
+
+    equity_df = pd.DataFrame({
+        "Operación": range(len(result["equity"])),
+        "Capital": result["equity"]
+    })
+
+    st.line_chart(
+        equity_df.set_index("Operación")
+    )
+
+    st.write("### 📜 Operaciones del backtest")
+
+    if not result["trades"].empty:
+        st.dataframe(
+            result["trades"],
+            use_container_width=True,
+            hide_index=True
+        )
+    else:
+        st.info("No se han generado operaciones.")
+
+st.caption(
+    "16.0 BACKTEST PRO | Datos históricos Hyperliquid | "
+    "Simulación sin órdenes reales. No incluye funding, "
+    "slippage ni liquidaciones."
+)
+
 
 
